@@ -315,7 +315,7 @@ generation. A loop yields one pair, and the conversation stops there.
 It needs the `audio` extra (liquid-audio and soundfile) and one GPU per process:
 
 ```bash
-python -m antidoom.audio_mine -c configs/denso_smarthome_jp_audio_amd.yaml \
+python -m antidoom.audio_mine -c configs/audio_amd.yaml \
   --model /path/to/lfm2.5-audio-checkpoint \
   --input-jsonl manifest.jsonl --output-dir runs/audio_mine \
   --shard 0 --num-shards 8
@@ -327,6 +327,10 @@ Each input row is `{"conv_id", "system", "wavs": [one audio file per user turn]}
 `ftpo_pairs-<shard>.jsonl`, where a pair's `prefix` is the interleaved assistant output up to the
 rejected text token (an integer per text token, `{"a": [8 codes]}` per audio frame) and
 `context_turns` the earlier passes. A re-run skips conversations already written.
+
+`antidoom.audio_ftpo_train` trains a LoRA on those pairs (torchrun, data-parallel) and merges it.
+The whole loop for a new model, from the prompt pool to the GGUF and its loop bench, with the
+cluster scripts under `scripts/audio/`: [docs/audio_antidoom.md](docs/audio_antidoom.md).
 
 ## Filtering
 

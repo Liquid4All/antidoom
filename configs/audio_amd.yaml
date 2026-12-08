@@ -1,6 +1,8 @@
-# Spoken-input mining (antidoom.audio_mine) for the Japanese smart-home LFM2.5-Audio model on AMD.
-# audio_mine reads only the sampling (temperature, top_k, top_p, min_p, top_logprobs), the repetition
-# detector and the chosen-token rules below; it rolls out with liquid-audio, not vLLM, and never trains.
+# Audio antidoom for any LFM2.5-Audio model on AMD (docs/audio_antidoom.md).
+# antidoom.audio_mine reads only the sampling (temperature, top_k, top_p, min_p, top_logprobs), the
+# repetition detector and the chosen-token rules; it rolls out with liquid-audio, not vLLM.
+# antidoom.audio_ftpo_train reads only `train`. Nothing here is domain- or language-specific: the
+# text/audio interleave comes from the checkpoint.
 # Mine at temperature 0.1: the deployed voice engine decodes near-greedily.
 model_name: null # checkpoint path or hf id can go here or be specified at commandline
 
