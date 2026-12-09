@@ -22,6 +22,12 @@ dependencies = [
     "vllm",
 ]
 
+[project.optional-dependencies]
+audio = [
+    "liquid-audio>=1.3.0",
+    "soundfile>=0.12",
+]
+
 [project.scripts]
 antidoom = "antidoom.cli:main"
 doomloop = "antidoom.cli:main"

@@ -303,6 +303,35 @@ uv run antidoom -c configs/default.yaml -r runs/antidoom1 merge \
   --model-name LiquidAI/LFM2.5-1.2B-Base
 ```
 
+## Spoken Input (LFM2.5-Audio)
+
+`antidoom.audio_mine` mines FTPO pairs from an LFM2.5-Audio checkpoint answering spoken user
+turns. It rolls each conversation out the way the deployed voice engine runs it: per user turn, a
+text-only decision pass; tool calls answered `[{"status": "ok"}]` up to four rounds; after
+`<|mixed_start|>`, a speech pass that interleaves text tokens with audio frames. The text stream of
+each speech pass goes through the same repetition detector and rejected-token rule as text
+generation. A loop yields one pair, and the conversation stops there.
+
+It needs the `audio` extra (liquid-audio and soundfile) and one GPU per process:
+
+```bash
+python -m antidoom.audio_mine -c configs/audio_amd.yaml \
+  --model /path/to/lfm2.5-audio-checkpoint \
+  --input-jsonl manifest.jsonl --output-dir runs/audio_mine \
+  --shard 0 --num-shards 8
+```
+
+Each input row is `{"conv_id", "system", "wavs": [one audio file per user turn]}`; any other field
+(`condition`, `group`, `source`) is copied to the output. Each shard writes
+`generations-<shard>.jsonl` (one row per conversation: its passes, and whether it looped) and
+`ftpo_pairs-<shard>.jsonl`, where a pair's `prefix` is the interleaved assistant output up to the
+rejected text token (an integer per text token, `{"a": [8 codes]}` per audio frame) and
+`context_turns` the earlier passes. A re-run skips conversations already written.
+
+`antidoom.audio_ftpo_train` trains a LoRA on those pairs (torchrun, data-parallel) and merges it.
+The whole loop for a new model, from the prompt pool to the GGUF and its loop bench, with the
+cluster scripts under `scripts/audio/`: [docs/audio_antidoom.md](docs/audio_antidoom.md).
+
 ## Filtering
 
 Generation skips prompts that exceed `generation.max_prompt_tokens`. The generated preference dataset is regularized so that any given token does not occur too frequently in the *chosen* or *rejected* sets.
