@@ -117,9 +117,13 @@ class ContextBuilder:
             chat.add_text(row["system"])
             chat.end_turn()
         for turn in row["context_turns"]:
-            wav, sr = sf.read(turn["wav"], dtype="float32", always_2d=True)
-            chat.new_turn("user")
-            chat.add_audio(torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
+            if "event" in turn:
+                chat.new_turn("system")
+                chat.add_text(turn["event"])
+            else:
+                wav, sr = sf.read(turn["wav"], dtype="float32", always_2d=True)
+                chat.new_turn("user")
+                chat.add_audio(torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
             chat.end_turn()
             for p in turn["passes"]:
                 if p["kind"] == "tool":

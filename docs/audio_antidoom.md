@@ -29,12 +29,12 @@ Nothing in the recipe is specific to a domain or a language. A new model needs o
 
 ### 1. Build the prompt pools
 
-[assistant-data-gen](https://github.com/Liquid4All/assistant-data-gen)'s `loop_prompt_pool` postprocess pass (Liquid4All/assistant-data-gen#757) writes loop-prone requests (song, story, game, dialog, explain) in the corpus users' voices and sets each in a corpus conversation (five shapes: base, long profile, long utterance, long session, all long). A new domain needs two presets, copied from `domains/denso_a2a_jp_toyota/{car,smarthome}/presets/postprocess/`:
+[assistant-data-gen](https://github.com/Liquid4All/assistant-data-gen)'s `loop_prompt_pool` postprocess pass (Liquid4All/assistant-data-gen#757) writes loop-prone requests (song, story, game, dialog, explain) in the corpus users' voices and sets each in a corpus conversation (five shapes: base, long profile, long utterance, long conversation, all long; a `callee` share of each opens on a callee event taken from the corpus). A new domain needs two presets, copied from `domains/denso_a2a_jp_toyota/{car,smarthome}/presets/postprocess/`:
 
 - `loop_prompt_pool__en_eval`: the held-out pool, ~600 rows, from row groups the training pool never reads. Run it first.
-- `loop_prompt_pool__en`: the training pool, ~50,000 rows. It drops requests close to the held-out ones and rows whose user the held-out pool uses.
+- `loop_prompt_pool__en`: the training pool, ~50,000 rows. It drops requests that repeat a held-out line and rows whose user the held-out pool uses.
 
-Output: each run's `accepted/` parquets (`conversation_id`, `family`, `shape`, `system`, `user_turns`, and the TTS input).
+Output: each run's `accepted/` parquets (`conversation_id`, `family`, `shape`, `system`, `callee`, `user_turns`, and the TTS input). `callee` lists the system messages the platform sends before the first user turn; they are not voiced, and mining, training and the bench put them after the system prompt and let the model answer each before the first user turn. A pool without the column runs as one with none.
 
 ### 2. Voice the user turns
 

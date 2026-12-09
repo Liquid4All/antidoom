@@ -5,7 +5,8 @@
 VOICED_DIR: the TTS output parquets (`text_chat`, `audio_chat`). POOL_DIR: the pool's `accepted/`
 parquets (assistant-data-gen `loop_prompt_pool`). A voiced row's conversation id is its
 `conversation_id` column when the TTS kept one, else the "Conversation <id>." the English pool
-writes into the system turn. With PARTS, user audio is split into user_audio-part{k}/ so each part
+writes into the system turn. A pool row's `callee` events (system messages the model answers before
+the first user turn; never voiced) are carried along, empty for a pool without the column. With PARTS, user audio is split into user_audio-part{k}/ so each part
 can be augmented and mined on its own node.
 """
 import glob
@@ -21,8 +22,9 @@ import pyarrow.parquet as pq
 voc, pool, bench = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
 parts = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 n = max(parts, 1)
-cols = ["conversation_id", "family", "shape", "system", "user_turns"]
-src = {r["conversation_id"]: r for f in sorted(pool.rglob("*.parquet")) for r in pq.read_table(f, columns=cols).to_pylist()}
+cols = ["conversation_id", "family", "shape", "system", "user_turns", "callee"]
+src = {r["conversation_id"]: r for f in sorted(pool.rglob("*.parquet"))
+       for r in pq.read_table(f, columns=[c for c in cols if c in pq.read_schema(f).names]).to_pylist()}
 
 schema = pa.schema([("conversation_id", pa.string()), ("audio_chat", pa.list_(pa.struct([
     ("role", pa.string()), ("content", pa.list_(pa.struct([("modality", pa.string()), ("audio", pa.binary())])))])))])
@@ -50,7 +52,8 @@ for f in sorted(glob.glob(voc + "/**/*.parquet", recursive=True)):
             continue
         if [m["content"][0]["text"] for m in r["text_chat"] if m["role"] == "user"] != s["user_turns"]:
             mismatch += 1
-        texts.append({"conv_id": cid, "group": s["family"], "source": s["shape"], "system": s["system"], "user_turns": s["user_turns"]})
+        texts.append({"conv_id": cid, "group": s["family"], "source": s["shape"], "system": s["system"],
+                      "callee": s.get("callee") or [], "user_turns": s["user_turns"]})
         batch.append({"conversation_id": cid, "audio_chat": [
             {"role": "user", "content": [{"modality": "audio", "audio": w}]} for w in wavs]})
     for k in range(n):

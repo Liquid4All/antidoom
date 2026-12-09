@@ -4,7 +4,9 @@ Each conversation is rolled out the way the deployed voice engine runs it (llama
 driven by denso-demo): per user turn, a text-only decision pass that opens with a tool call,
 <|mixed_start|> or <pass>; tool calls are answered [{"status": "ok"}] up to four rounds; after
 <|mixed_start|> a speech pass in a new assistant turn interleaves 6 text tokens with 9 audio frames.
-The model's own replies, audio included, stay in the context for later turns.
+The model's own replies, audio included, stay in the context for later turns. A row's callee events
+(system messages the platform sends unprompted) come after the system prompt, each answered with the same
+passes before the first user turn.
 
 The text stream of each speech pass is checked for inner repetition with the same detector and
 rejected-token rule as the text pipeline. A loop yields one pair: the interleaved context up to the
@@ -14,7 +16,7 @@ A conversation stops at its first loop.
     python -m antidoom.audio_mine -c CONFIG --model DIR --input-jsonl IN --output-dir OUT \
         [--shard I --num-shards N]
 
-Input rows: {"conv_id", "system", "wavs": [path per user turn], ...metadata}.
+Input rows: {"conv_id", "system", "callee": [event text], "wavs": [path per user turn], ...metadata}.
 """
 
 from __future__ import annotations
@@ -254,16 +256,21 @@ class Rollout:
             chat.add_text(row["system"])
             chat.end_turn()
         turns: list[dict[str, Any]] = []
-        for ti, path in enumerate(row["wavs"]):
-            wav, sr = self._load(path)
-            if wav.shape[1] < sr // 10:
-                raise ValueError(f"user audio shorter than 0.1 s: {path}")
-            chat.new_turn("user")
-            chat.add_audio(wav, sr)
+        inputs = [("event", e) for e in row.get("callee") or []] + [("wav", p) for p in row["wavs"]]
+        for ti, (kind, value) in enumerate(inputs):
+            if kind == "event":
+                chat.new_turn("system")
+                chat.add_text(value)
+            else:
+                wav, sr = self._load(value)
+                if wav.shape[1] < sr // 10:
+                    raise ValueError(f"user audio shorter than 0.1 s: {value}")
+                chat.new_turn("user")
+                chat.add_audio(wav, sr)
             chat.end_turn()
             # passes replay the context in order: decision / tool / speech, each with its segment.
             passes: list[dict[str, Any]] = []
-            turns.append({"wav": path, "passes": passes})
+            turns.append({kind: value, "passes": passes})
             for rnd in range(MAX_TOOL_ROUNDS + 1):
                 chat.new_turn("assistant")
                 kind, seg = self.decision(chat)

@@ -141,7 +141,7 @@ for cid in sorted(convs):
             paths.append(str(p))
         t = texts[cid]
         manifest.append({"conv_id": cid, "group": t.get("group", t.get("family")), "source": t.get("source"),
-                         "condition": cond, "system": t["system"], "wavs": paths})
+                         "condition": cond, "system": t["system"], "callee": t.get("callee", []), "wavs": paths})
 with open(out_dir / "manifest.jsonl", "w") as f:
     for m in manifest:
         f.write(json.dumps(m, ensure_ascii=False) + "\n")

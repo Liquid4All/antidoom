@@ -127,9 +127,13 @@ def run_conv(port, row, system):
     history = [{"role": "system", "content": system}]
     synced, needs_reset = 0, True
     turns = []
-    for wav_path in row["wavs"]:
-        b64 = base64.b64encode(Path(wav_path).read_bytes()).decode()
-        history.append({"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": b64, "format": "wav"}}]})
+    inputs = [("event", e) for e in row.get("callee") or []] + [("wav", p) for p in row["wavs"]]
+    for kind, value in inputs:
+        if kind == "event":
+            history.append({"role": "system", "content": value})
+        else:
+            b64 = base64.b64encode(Path(value).read_bytes()).decode()
+            history.append({"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": b64, "format": "wav"}}]})
         passes, reply, loop = [], "", False
         for _ in range(MAX_TOOL_ROUNDS + 1):
             msgs = history[0 if needs_reset else synced:]
