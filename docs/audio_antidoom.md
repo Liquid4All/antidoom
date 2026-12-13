@@ -8,7 +8,8 @@ An LFM2.5-Audio voice model can fall into a repetition loop on an open request (
 | English car (dc3 step 4000) | 5.73% → 0.60% | 4.728 → 4.754 |
 | English smart home (dm3 step 12000) | 2.06% → 0.15% | 4.727 → 4.735 |
 
-Nothing in the recipe is specific to a domain or a language. A new model needs only its own prompt pool, its checkpoint and its shipped GGUF.
+Mining and FTPO start from the model's HF checkpoint and its domain prompt pool. Deployment loop
+measurements also require the shipped GGUF runtime and assets.
 
 ## DC3 BF16 workflow
 
@@ -67,8 +68,8 @@ envelope and inference environment rather than an untested declaration default.
 
 ## Setup (AMD MI325X)
 
-- Every script runs on one 8-GPU node; submit it with `lcctl job submit`. Mining and training run inside `vllm/vllm-openai-rocm:v0.33.0-rocm72` (`IMAGE`) with this checkout installed `--no-deps` and `liquid-audio==1.3.0` (`LIQUID_AUDIO`, a pip spec or a local path).
-- The container bind-mounts `MOUNT` (default `/home/shared_tw`) at the same path: this checkout, the checkpoints and every work dir must be under it.
+- `mine.sh`, `train.sh` and `bench.sh` use one8-GPU node; the registered DC3 rollout also supports two nodes. Submit through `lcctl job new --submit`. Mining and training run inside `vllm/vllm-openai-rocm:v0.33.0-rocm72` (`IMAGE`) with this checkout installed `--no-deps` and `liquid-audio==1.3.0` (`LIQUID_AUDIO`, a pip spec or a local path).
+- The container bind-mounts `MOUNT` (default `/home/shared_tw`) and this checkout at their original paths. Keep the checkpoints and work directories under `MOUNT`.
 - `LLAMA_CPP`: a [Liquid4All/llama.cpp](https://github.com/Liquid4All/llama.cpp) checkout (commit `4399f48` was used) built with HIP into `build-rocm/`, giving `llama-liquid-audio-server` and `llama-quantize`; `convert_hf_to_gguf.py` and `gguf-py` come from the same checkout.
 - `CAUSAL_CONV1D_WHEEL`: build once with `WHEEL_DIR=<dir> scripts/audio/build_causal_conv1d.sh`; the training image has no ROCm build of it.
 
