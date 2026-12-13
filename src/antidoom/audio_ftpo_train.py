@@ -484,7 +484,8 @@ def main() -> None:
     if is_main:
         model.lfm.save_pretrained(args.output_dir / "adapter")
         if cfg.merge_lora:
-            model.lfm = model.lfm.merge_and_unload()
+            # Use the snapshot materialization path so the last step and final export
+            # share the same FP32-delta/BF16-rounding contract.
             save_merged(model, args.model, args.merged_output_dir or args.output_dir / "merged")
         (args.output_dir / "train_summary.json").write_text(
             json.dumps(
