@@ -15,6 +15,8 @@ def read_rows(path):
 def collect(inputs: list[Path], output: Path) -> dict:
     canonical = None
     collected = {}
+    seen = set()
+    excluded = []
     phases = []
     for source in inputs:
         summary = json.loads((source / "summary.json").read_text())
@@ -35,6 +37,8 @@ def collect(inputs: list[Path], output: Path) -> dict:
             }
             if value["temperature"] != 0.1 or value["protocol"]["version"] < 3:
                 raise ValueError("collector requires qualified v3 training mining at temperature0.1")
+            if value["protocol"]["max_tool_rounds"] != 8:
+                raise ValueError("native-budget collector requires the qualified eight-tool-round protocol")
             if canonical is None:
                 canonical = invariant
             elif invariant != canonical:
@@ -60,6 +64,7 @@ def collect(inputs: list[Path], output: Path) -> dict:
         expected = {key for key, row in generations.items() if row["pair"]}
         if set(pairs) != expected:
             raise ValueError("pair records differ from committed generation receipts")
+        before = len(collected)
         for key, row in pairs.items():
             generation = generations[key]
             for field in fields:
@@ -67,10 +72,26 @@ def collect(inputs: list[Path], output: Path) -> dict:
                     raise ValueError(f"pair differs from generation receipt: {field}")
             if not generation["loop"] or not row["multi_chosen_id"]:
                 raise ValueError("pair lacks a detected loop or chosen alternative")
-            if key in collected:
+            if key in seen:
                 raise ValueError("mining phases overlap; refusing duplicated preferences")
+            seen.add(key)
+            context = row.get("context_turns")
+            if not isinstance(context, list) or not context:
+                raise ValueError("preference lacks context for native tool-budget qualification")
+            # Native stops immediately after result eight. The HF stress surrogate permits a
+            # ninth decision, so that context and every later turn are outside the native path.
+            if any(sum(p["kind"] == "tool" for p in turn["passes"]) >= 8 for turn in context):
+                excluded.append({"key": key, "phase": str(source), "reason": "native_tool_budget"})
+                continue
             collected[key] = row
-        phases.append({"path": str(source), "generations": len(generations), "pairs": len(pairs)})
+        phases.append(
+            {
+                "path": str(source),
+                "generations": len(generations),
+                "pairs": len(pairs),
+                "retained_pairs": len(collected) - before,
+            }
+        )
     if not collected:
         raise ValueError("no committed FTPO preferences")
     if output.exists() and any(output.iterdir()):
@@ -79,7 +100,15 @@ def collect(inputs: list[Path], output: Path) -> dict:
     with (output / "ftpo_pairs-000.jsonl").open("w") as stream:
         for row in collected.values():
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-    report = {"identity": canonical, "phases": phases, "pairs": len(collected), "split": "train"}
+    report = {
+        "identity": canonical,
+        "phases": phases,
+        "pairs": len(collected),
+        "split": "train",
+        "raw_pairs": len(seen),
+        "native_tool_round_limit": 8,
+        "excluded": excluded,
+    }
     (output / "collection-audit.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 

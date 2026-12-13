@@ -189,7 +189,7 @@ gpus = 1
 time = "01:00:00"
 
 [dc3-antidoom-collect-pairs]
-description = "Collect two completed training-only mining phases with identical base weights/protocol/sampling. Verify every preference against its committed generation and refuse overlap or held-out data."
+description = "Collect completed training-only mining with identical base weights/protocol/sampling. Verify committed preferences, refuse overlap or held-out data, and audit exclusions after the native eighth tool-result stop."
 command = ".venv/bin/python -m antidoom.collect_audio_pairs --input '{{dataset_path_0}}' --input '{{dataset_path_1}}' --output '{{output_dataset_path}}'"
 supported_inputs = ["local"]
 supported_outputs = ["local"]
