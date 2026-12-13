@@ -10,6 +10,53 @@ An LFM2.5-Audio voice model can fall into a repetition loop on an open request (
 
 Nothing in the recipe is specific to a domain or a language. A new model needs only its own prompt pool, its checkpoint and its shipped GGUF.
 
+## DC3 BF16 workflow
+
+The DC3 workflow uses the registered operations in `dittopilot/data_operation.toml` and
+`dittopilot/model_operation.toml`. It starts from the selected English step7000 and Japanese
+step8000 HF checkpoints and delivers merged BF16 HF checkpoints. Its loop measurements use HF
+rollouts; they do not measure a packaged Orin deployment. The GGUF steps below belong to the
+deployment workflow.
+
+1. Split the native text corpora by connected source/profile families before generating synthetic
+   pools. Link Japanese translations to their English anchors. Generate separate training,
+   selection and final-test pools, then audit source IDs and request text for overlap.
+2. Create USER-only manifests with `dc3-antidoom-voice-plan`. English uses the qualified Zonos2
+   speaker table and lossless engine-bounded text chunks; assembly joins raw PCM in order.
+   Japanese uses the qualified OmniVoice USER references and native long-input splitting.
+   System prompts and incoming vehicle events remain text.
+3. Reconcile exact IDs, text and audio coverage. The English native quarantine operation accepts
+   only a documented unavailable clip after three deterministic zero-code readings. It preserves
+   the original evidence and quarantines the entire conversation. Valid scored short fillers remain
+   in the pool. AudioProtocol v3 resamples to16kHz and right-pads nonempty input to two mel hops
+   (320 samples), matching the native frontend; mining and FTPO replay share this preparation.
+4. Use `dc3-antidoom-conditions` in `train` mode for two deterministic conditions per conversation,
+   `rest` for the complementary three, and `heldout` for all eight. Eight CPU workers preserve the
+   serial implementation's exact WAV bytes and ordered metadata. Keep selection/test audio frozen.
+5. Run `dc3-antidoom-rollout` or its two-node variant at text temperature0.1 for mining. Three
+   independent workers share each GPU. Use temperature0 for held-out comparisons. The checkpoint
+   supplies the cadence: English6/12 with two normally generated lead frames retained in history;
+   Japanese6/9 without lead frames. Both use plain JSON tool-role results and at most eight tool
+   rounds. Audio sampling is0.8/top-k4; only codebook0 can sample audio EOS.
+6. If complementary mining is needed, `dc3-antidoom-collect-pairs` combines the two completed phases.
+   It requires matching weights, protocol, config and sampling, training-only rows, disjoint
+   preference keys, and a matching committed generation for every pair. Inspect actual repeated
+   text and rejected/chosen tokens before training.
+7. Run `dc3-antidoom-ftpo` with frequent `save_every` checkpoints. This operation disables the
+   chosen-win early stop and trains the configured epoch budget. Intermediate saves merge LoRA
+   into a separate CPU state without mutating the active adapter. All saves retain the source
+   processor assets and interleave policy; the encoder and audio heads remain frozen.
+8. Select checkpoints on the frozen selection pool. Compare loops, failures, tool/speech budget
+   exhaustion, missing speech and framing-stripped empty speech; a silent model is not a successful
+   loop fix. Run the selected model through its existing language-specific DC3 main eval and
+   investigate regressions. Keep final-test quality results unread until the candidates are fixed,
+   then compare against the cached base controls on the identical final-test inputs.
+
+Every operation runs through `dittopilot` inside an `lcctl` job with model/dataset lineage. Derive
+resources with validation, retain the exact pinned commands, and count actual allocations across
+all simultaneous stages against the experiment GPU budget. Main evals use their proven resource
+envelope and inference environment rather than an untested declaration default.
+
 ## Inputs
 
 | input | what it is |
