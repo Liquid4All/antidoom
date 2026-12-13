@@ -36,7 +36,7 @@ from peft import LoraConfig, get_peft_model
 from safetensors.torch import save_file
 from torch import nn
 
-from antidoom.audio_protocol import AudioProtocol
+from antidoom.audio_protocol import AudioProtocol, configure_independent_audio_preprocessing
 from antidoom.config import TrainConfig, load_config
 from antidoom.ftpo_data import DEFAULT_STOP_WORDS, _regularise_chosen_examples, normalise_chosen_key, sample_rows
 
@@ -331,6 +331,7 @@ def main() -> None:
 
     dtype = torch.bfloat16 if cfg.bf16 else torch.float32
     model = LFM2AudioModel.from_pretrained(args.model, device=dev, dtype=dtype)
+    configure_independent_audio_preprocessing(model)
     proc = LFM2AudioProcessor.from_pretrained(args.model, device=dev).eval()
     model.requires_grad_(False)
     model.eval()
@@ -497,6 +498,7 @@ def main() -> None:
                     "planned_steps": n_steps,
                     "early_stopped": stopped,
                     "world_size": world,
+                    "frozen_conformer_sync_max_audio_length": model.conformer.sync_max_audio_length,
                     "base_model": str(args.model),
                     "pairs": [str(p) for p in args.pairs],
                 },

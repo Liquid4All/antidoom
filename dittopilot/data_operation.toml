@@ -280,6 +280,20 @@ max_outputs = 1
 gpus = 0
 time = "01:00:00"
 
+[dm3-antidoom-qualify-independent-encoder]
+description = "Eight-rank frozen encoder parity and hidden-collective regression: exact local/global cache embeddings, mixed audio/no-audio calls, one intentional skipped example and an uneven final FTPO batch; verify finite BF16 exports and frozen assets. Implementation evidence only."
+command = "bash scripts/audio/qualify_independent_encoder.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 8
+nodes = 1
+time = "02:00:00"
+
 [dm3-antidoom-select-rest-budget.args.max_conversations]
 type = "int"
 default = 15000
