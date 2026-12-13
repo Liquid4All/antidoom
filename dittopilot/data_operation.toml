@@ -41,6 +41,24 @@ input_model_formats = ["gguf"]
 gpus = 1
 time = "02:00:00"
 
+[dm3-antidoom-native-speech-score]
+description = "Offline independent Granite ASR diagnostics for native spoken output, scored against emitted spoken text. Preserve missing/empty signals and explicit comparison exclusions; no quality gate or playback trim. Model input is the pinned diagnostic ASR snapshot."
+command = "bash scripts/audio/score_native_speech.sh '{{dataset_path}}' '{{checkpoint_path}}' '{{output_dataset_path}}' {{language}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 1
+time = "01:00:00"
+
+[dm3-antidoom-native-speech-score.args.language]
+type = "str"
+choices = ["en", "ja"]
+description = "Qualified scorer stack: English WER/CER or Japanese kana-CER diagnostics."
+
 [dm3-antidoom-split-corpora]
 description = "Project one current native text corpus into train, selection and test with connected source/profile families; English profile anchors also bind Japanese translations. Output order train/selection/test."
 command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --source {{dataset_paths}} --language {{language}} --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}'"
