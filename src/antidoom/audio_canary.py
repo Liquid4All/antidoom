@@ -32,7 +32,16 @@ def main():
     expected_audio = 12 if args.language == "en" else 9
     assert model.codebooks == 8
     assert model.conf.interleaved_n_text == 6 and model.conf.interleaved_n_audio == expected_audio
-    policy = json.loads((args.model / "interleave_policy.json").read_text())
+    policy_path = args.model / "interleave_policy.json"
+    if policy_path.is_file():
+        policy = json.loads(policy_path.read_text())
+    elif args.language == "ja":
+        policy = {
+            "interleave_policy": "fixed-6-9@1+none",
+            "source": "checkpoint cadence and qualified Japanese training contract",
+        }
+    else:
+        raise ValueError("English generated-lead policy file is required")
     protocol = AudioProtocol()
     source_file = None
     clip = None
