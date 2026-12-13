@@ -44,3 +44,23 @@ class RolloutSummaryTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIsNone(summary)
         self.assertIn("rollout coverage 1/2", result.stderr)
+
+    def test_framing_only_speech_counts_as_empty(self):
+        result, summary = self.run_summary(
+            [
+                {
+                    "conv_id": "0",
+                    "condition": "clean",
+                    "turns": [{"passes": [{"kind": "speech", "text": "<|text_end|><|im_end|>"}]}],
+                },
+                {
+                    "conv_id": "1",
+                    "condition": "clean",
+                    "turns": [{"passes": [{"kind": "speech", "text": "はい。<|text_end|>"}]}],
+                },
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(summary["counts"]["empty_spoken_text"], 1)
+        self.assertEqual(summary["conditions"]["clean"]["empty_speech_passes"], 1)
+        self.assertEqual(summary["counts"]["spoken_characters"], 3)

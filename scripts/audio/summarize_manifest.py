@@ -1,11 +1,13 @@
 """Check complete rollout coverage and retain failures, budgets and actual loops as separate metrics."""
 
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
 
-source, output = map(Path, sys.argv[1:])
+source, output = map(Path, sys.argv[1:3])
+report = Path(sys.argv[3]) if len(sys.argv) > 3 else output / "summary.json"
 expected = {(row["conv_id"], row["condition"]) for row in map(json.loads, source.open())}
 rows = {}
 for file in sorted(output.glob("generations-*.jsonl")):
@@ -26,8 +28,14 @@ for row in rows.values():
             counter[row["stopped"]] += 1
     if row.get("status") != "failed":
         speech = [p for turn in row["turns"] for p in turn["passes"] if p["kind"] == "speech"]
-        counts["no_speech"] += not speech
-        counts["empty_spoken_text"] += bool(speech) and all(not p["text"].strip() for p in speech)
+        # Speech text includes framing tokens, even when the model said nothing.
+        texts = [re.sub(r"<\|[^|]*\|>", "", p["text"]).strip() for p in speech]
+        for counter in (counts, condition):
+            counter["no_speech"] += not speech
+            counter["empty_spoken_text"] += bool(speech) and not any(texts)
+            counter["speech_passes"] += len(speech)
+            counter["empty_speech_passes"] += sum(not text for text in texts)
+            counter["spoken_characters"] += sum(map(len, texts))
 summary = {
     "counts": dict(counts),
     "conditions": {k: dict(v) for k, v in conditions.items()},
@@ -35,7 +43,7 @@ summary = {
     "coverage_exact": True,
     "budget_counts_are_not_loop_counts": True,
 }
-(output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+report.write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary), flush=True)
 if counts["failed"]:
     raise ValueError(f"{counts['failed']} failed conversations; do not interpret them as clean successes")
