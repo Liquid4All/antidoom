@@ -12,7 +12,7 @@ from safetensors.torch import load_file
 
 from antidoom.audio_ftpo_train import ContextBuilder, input_embeddings, last_text_logits, save_snapshot
 from antidoom.audio_mine import Rollout, Segment
-from antidoom.audio_protocol import AudioProtocol, checkpoint_tool_format
+from antidoom.audio_protocol import AudioProtocol, checkpoint_tool_format, file_sha256
 from antidoom.config import load_config
 
 
@@ -131,7 +131,16 @@ def main():
     with torch.no_grad():
         adapted = last_text_logits(model, emb, proj, True)
     snapshot = args.output / "snapshot"
+    before_snapshot = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
     save_snapshot(model, args.model, snapshot)
+    assert all(torch.equal(value.cpu(), before_snapshot[name]) for name, value in model.state_dict().items()), (
+        "snapshot mutated model state"
+    )
+    del before_snapshot
+    assets = [path for path in args.model.rglob("*") if path.is_file() and path != args.model / "model.safetensors"]
+    assert all(file_sha256(path) == file_sha256(snapshot / path.relative_to(args.model)) for path in assets), (
+        "snapshot changed copied assets"
+    )
     with torch.no_grad():
         after_save = last_text_logits(model, emb, proj, True)
     assert torch.equal(adapted, after_save), "snapshot mutated training state"
@@ -145,12 +154,20 @@ def main():
     model.lfm = model.lfm.merge_and_unload()
     expected_state = model.state_dict()
     assert set(expected_state) == set(exported)
-    assert all(torch.equal(expected_state[key].cpu(), value) for key, value in exported.items()), (
-        "PEFT merge differs from snapshot"
-    )
+    assert all(
+        expected_state[key].shape == value.shape
+        and expected_state[key].dtype == value.dtype
+        and torch.equal(expected_state[key].cpu(), value)
+        for key, value in exported.items()
+    ), "PEFT merge differs from snapshot"
     with torch.no_grad():
         rounded_reference = last_text_logits(model, emb, proj, True)
-    live_merge_error = (rounded_reference - adapted).abs().max().item()
+    live_drift = (rounded_reference - adapted).abs()
+    live_merge_error = live_drift.max().item()
+    live_merge_rmse = live_drift.square().mean().sqrt().item()
+    live_merge_percentiles = torch.quantile(
+        live_drift.float(), torch.tensor([0.5, 0.95, 0.99], device=live_drift.device)
+    ).tolist()
     del exported, original, expected_state, model, roll, emb, proj
     torch.cuda.empty_cache()
     loaded = LFM2AudioModel.from_pretrained(snapshot, device="cuda", dtype=torch.bfloat16).eval()
@@ -174,6 +191,10 @@ def main():
         "snapshot_max_logit_error": (actual - rounded_reference).abs().max().item(),
         "live_adapter_to_bf16_merge_max_logit_error": live_merge_error,
         "independent_peft_merge_tensors_equal": True,
+        "snapshot_nonmutating_state_equal": True,
+        "copied_assets_equal": True,
+        "live_adapter_to_bf16_merge_rmse": live_merge_rmse,
+        "live_adapter_to_bf16_merge_p50_p95_p99": live_merge_percentiles,
         "protocol": protocol.to_dict(),
         "training_fixture_only": True,
     }

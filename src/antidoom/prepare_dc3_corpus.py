@@ -85,10 +85,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", type=Path, nargs="+", required=True)
     ap.add_argument("--language", choices=("en", "ja"), required=True)
+    ap.add_argument("--anchor-source", type=Path, nargs="*", default=[])
     ap.add_argument("--outputs", type=Path, nargs=3, required=True)
     args = ap.parse_args()
     families = Families()
-    sources = ((args.language, args.source),)
+    own_sources = ((args.language, args.source),)
+    sources = (
+        own_sources + ((("ja" if args.language == "en" else "en"), args.anchor_source),)
+        if args.anchor_source
+        else own_sources
+    )
     counts = Counter()
     for language, root in sources:
         for row, conv in rows(root, language):
@@ -133,7 +139,7 @@ def main():
         ]
     )
     writers, buffers = {}, {}
-    for index, (language, _) in enumerate(sources):
+    for index, (language, _) in enumerate(own_sources):
         for offset, split in enumerate(("train", "selection", "test")):
             out = args.outputs[index * 3 + offset]
             out.mkdir(parents=True, exist_ok=False)
@@ -141,7 +147,7 @@ def main():
             buffers[language, split] = []
     membership = {split: set() for split in ("train", "selection", "test")}
     try:
-        for language, root in sources:
+        for language, root in own_sources:
             for row, conv in rows(root, language):
                 family = families.find("2id/" + str(row["conversation_id"]))
                 digest = hashlib.sha256(("dm3-antidoom-split-v1/" + family).encode()).hexdigest()

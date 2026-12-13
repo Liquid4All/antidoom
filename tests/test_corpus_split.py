@@ -33,6 +33,7 @@ class SplitTests(unittest.TestCase):
                     en_rows = pq.read_table(root / "en" / "data.parquet").to_pylist()
                     for row, english in zip(rows, en_rows, strict=True):
                         row["conversations"] = english["conversations"]
+                    rows[0]["conversations"] = en_rows[2]["conversations"]
                 pq.write_table(pa.Table.from_pylist(rows), source / "data.parquet")
             outputs = [
                 root / (language + "-" + split) for language in ("en", "ja") for split in ("train", "selection", "test")
@@ -45,6 +46,8 @@ class SplitTests(unittest.TestCase):
                         "antidoom.prepare_dc3_corpus",
                         "--source",
                         str(root / language),
+                        "--anchor-source",
+                        str(root / ("ja" if language == "en" else "en")),
                         "--language",
                         language,
                         "--outputs",

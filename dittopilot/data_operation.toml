@@ -229,3 +229,27 @@ time = "01:00:00"
 type = "int"
 default = 15000
 description = "Whole conversations to select; every selected conversation retains its three complementary conditions."
+
+[dm3-antidoom-split-english]
+description = "Split current English smarthome corpora using one joint bilingual ancestry/profile graph. Inputs English main, English topup, Japanese merged corpus; outputs train/selection/test."
+command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --source '{{dataset_path_0}}' '{{dataset_path_1}}' --anchor-source '{{dataset_path_2}}' --language en --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 3
+max_inputs = 3
+min_outputs = 3
+max_outputs = 3
+gpus = 0
+time = "02:00:00"
+
+[dm3-antidoom-split-japanese]
+description = "Split current Japanese smarthome corpus using one joint bilingual ancestry/profile graph. Inputs Japanese merged corpus, English main, English topup; outputs train/selection/test."
+command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --source '{{dataset_path_0}}' --anchor-source '{{dataset_path_1}}' '{{dataset_path_2}}' --language ja --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 3
+max_inputs = 3
+min_outputs = 3
+max_outputs = 3
+gpus = 0
+time = "02:00:00"
