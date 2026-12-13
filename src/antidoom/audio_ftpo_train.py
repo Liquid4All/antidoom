@@ -269,7 +269,11 @@ def save_merged(model, src: Path, out: Path) -> None:
             value = (value.float() + deltas[name]).to(value.dtype)
         key = name.replace("lfm.base_model.model.", "lfm.", 1).replace(".base_layer.", ".")
         state[key] = value.cpu().clone().contiguous()
-    save_file(state, str(out / "model.safetensors"), metadata={"format": "pt"})
+    weights_path = out / "model.safetensors"
+    save_file(state, str(weights_path), metadata={"format": "pt"})
+    # The container owns newly written files; shared checkpoint readers need access
+    # before the final launcher's chown runs at training completion.
+    weights_path.chmod((weights_path.stat().st_mode & 0o7777) | 0o444)
 
 
 def save_snapshot(model, src: Path, out: Path) -> None:
