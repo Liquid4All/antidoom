@@ -73,7 +73,9 @@ def collect(inputs: list[Path], output: Path) -> dict:
         phases.append({"path": str(source), "generations": len(generations), "pairs": len(pairs)})
     if not collected:
         raise ValueError("no committed FTPO preferences")
-    output.mkdir(parents=True, exist_ok=False)
+    if output.exists() and any(output.iterdir()):
+        raise ValueError("refusing a nonempty preference output directory")
+    output.mkdir(parents=True, exist_ok=True)
     with (output / "ftpo_pairs-000.jsonl").open("w") as stream:
         for row in collected.values():
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")

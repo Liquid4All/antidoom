@@ -43,6 +43,7 @@ class CollectPairsTests(unittest.TestCase):
             root = Path(directory)
             self.phase(root / "first", "clean")
             self.phase(root / "rest", "reverb")
+            (root / "collected").mkdir()
             report = collect([root / "first", root / "rest"], root / "collected")
             self.assertEqual(report["pairs"], 2)
             self.assertEqual(len((root / "collected/ftpo_pairs-000.jsonl").read_text().splitlines()), 2)
