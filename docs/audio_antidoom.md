@@ -56,7 +56,13 @@ does not require re-mining.
    rejected/chosen tokens before training. Size any REST top-up from the completed first-pass yield;
    `dc3-antidoom-select-rest-budget` retains complete three-condition conversations across all strata.
 7. Run `dc3-antidoom-ftpo` with frequent `save_every` checkpoints. This operation disables the
-   chosen-win early stop and trains the configured epoch budget. Intermediate saves merge LoRA
+   frozen Conformer encoder's `sync_max_audio_length` before any prefill: ranks process different
+   numbers of contexts, so encoder cache collectives would conflict with gradient collectives.
+   Qualify each language with `dc3-antidoom-qualify-independent-encoder` before full training. It
+   checks exact embeddings across cache capacities, absence of hidden prefill collectives, and a
+   real eight-rank update with an overlength skip and uneven final batch. This setting does not
+   affect mining workers, which have no distributed process group.
+   The trainer disables the chosen-win early stop and trains the configured epoch budget. Intermediate saves merge LoRA
    into a separate CPU state without mutating the active adapter. Periodic and final saves use the
    same FP32-delta/BF16-rounding calculation. Compare the final tensors with the last periodic save.
    All saves retain the prepared processor assets and interleave policy; the encoder and audio
