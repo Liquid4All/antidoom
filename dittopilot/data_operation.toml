@@ -28,6 +28,19 @@ type = "str"
 choices = ["en", "ja"]
 description = "Model language and its expected audio cadence."
 
+[dm3-antidoom-native-smoke]
+description = "Exercise the pinned production native Model on the first USER turn of five frozen selection shapes and retain spoken WAVs. Narrow harness with four tool rounds and canned results; no full demo or intelligibility claim. Inputs native runtime build, reconciled selection audio."
+command = "bash scripts/audio/probe_dm3_native.sh '{{checkpoint_path}}' '{{dataset_path_0}}' '{{dataset_path_1}}' '{{output_dataset_path}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 2
+max_inputs = 2
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["gguf"]
+gpus = 1
+time = "02:00:00"
+
 [dm3-antidoom-split-corpora]
 description = "Project one current native text corpus into train, selection and test with connected source/profile families; English profile anchors also bind Japanese translations. Output order train/selection/test."
 command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --source {{dataset_paths}} --language {{language}} --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}'"
