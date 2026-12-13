@@ -42,7 +42,7 @@ docker run --rm --network=host --ipc=host \
     -DCMAKE_BUILD_TYPE=Release -DDEMO_WERROR=OFF -DGGML_HIP=ON \
     -DAMDGPU_TARGETS=gfx942 -DGPU_TARGETS=gfx942 -DGGML_NATIVE=OFF \
     -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
-    -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+    -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -no-pie"
   cmake --build "$out/build" --target inference_probe denso-demo -j 16
   chown -R "$2:$3" "$out"
 ' bash "$OUT" "$(id -u)" "$(id -g)"
