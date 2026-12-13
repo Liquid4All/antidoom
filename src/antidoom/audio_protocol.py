@@ -46,6 +46,18 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def configure_independent_audio_preprocessing(model) -> None:
+    """Keep frozen encoder cache allocation local to each independently replayed context.
+
+    Conformer's default length synchronization adds a collective to every prefill. FTPO
+    ranks can skip examples or have an uneven final batch, so those calls cannot share
+    the gradient process group. This changes cache allocation, not encoder weights.
+    """
+    if not hasattr(model.conformer, "sync_max_audio_length"):
+        raise ValueError("model lacks the qualified Conformer length synchronization setting")
+    model.conformer.sync_max_audio_length = False
+
+
 def bind_run(path: Path, identity: dict) -> str:
     """Refuse resume after any declared input or protocol change."""
     encoded = json.dumps(identity, sort_keys=True, ensure_ascii=False, indent=2)
