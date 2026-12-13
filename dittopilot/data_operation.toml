@@ -237,7 +237,6 @@ max_outputs = 1
 input_model_formats = ["hf"]
 gpus = 1
 nodes = 1
-tasks_per_node = 1
 time = "04:00:00"
 
 [dc3-antidoom-resume-single-shard.args.temperature]
