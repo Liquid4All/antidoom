@@ -212,3 +212,20 @@ max_outputs = 1
 input_model_formats = ["hf"]
 gpus = 1
 time = "01:00:00"
+
+[dc3-antidoom-select-rest-budget]
+description = "Select a deterministic proportional training-only subset of complete REST conversations, retaining all three complementary conditions and every nonempty shape/request-family/incoming-event stratum. Preserve original WAVs."
+command = ".venv/bin/python -m antidoom.select_rest_budget --source '{{dataset_path}}' --output '{{output_dataset_path}}' --max-conversations {{max_conversations}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+gpus = 0
+time = "01:00:00"
+
+[dc3-antidoom-select-rest-budget.args.max_conversations]
+type = "int"
+default = 15000
+description = "Whole conversations to select; every selected conversation retains its three complementary conditions."
