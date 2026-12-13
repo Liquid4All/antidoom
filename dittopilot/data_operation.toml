@@ -15,3 +15,15 @@ time = "01:00:00"
 type = "str"
 choices = ["en", "ja"]
 description = "Model language and its expected audio cadence."
+
+[dc3-antidoom-split-corpora]
+description = "Project current EN/JA native text corpora and split connected source/profile families jointly into train, selection and final test before synthetic pooling. Output order EN train/selection/test then JA train/selection/test."
+command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --english '{{dataset_path_0}}' --japanese '{{dataset_path_1}}' --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}' '{{output_dataset_path_3}}' '{{output_dataset_path_4}}' '{{output_dataset_path_5}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 2
+max_inputs = 2
+min_outputs = 6
+max_outputs = 6
+gpus = 0
+time = "02:00:00"
