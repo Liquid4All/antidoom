@@ -1,0 +1,25 @@
+{%- if messages and messages[0]['role'] == 'system' -%}
+    {{- bos_token -}}
+{%- endif -%}
+{%- set ns = namespace(handoff=false) -%}
+{%- for message in messages -%}
+    {%- set role = message['role'] -%}
+    {%- set content = message['content'] -%}
+    {%- if content is not string -%}
+        {%- set content = content | tojson -%}
+    {%- endif -%}
+    {%- set body = content | trim -%}
+    {%- set spoken = role == 'assistant' and body != '<pass>' and body != '<|mixed_start|>' and not body.startswith('<|tool_call_start|>') -%}
+    {%- if spoken and not ns.handoff -%}
+        {{- '<|im_start|>assistant\n<|mixed_start|><|im_end|>\n' -}}
+    {%- endif -%}
+    {{- '<|im_start|>' + role + '\n' + content -}}
+    {%- if spoken and not body.endswith('<|text_end|>') -%}
+        {{- '<|text_end|>' -}}
+    {%- endif -%}
+    {{- '<|im_end|>\n' -}}
+    {%- set ns.handoff = role == 'assistant' and body == '<|mixed_start|>' -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- '<|im_start|>assistant\n' -}}
+{%- endif -%}
