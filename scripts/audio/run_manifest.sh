@@ -8,7 +8,7 @@ if [ "$NODES" -gt 1 ] && [ "${7:-}" != worker ]; then
   .venv/bin/python scripts/audio/summarize_manifest.py "$DATA/wav/manifest.jsonl" "$OUT"
   exit 0
 fi
-LIQUID_AUDIO=/home/shared_tw/laij_team/experiments/albert/dc3-antidoom-20261213/deps/liquid-audio
+LIQUID_AUDIO=/home/shared_tw/laij_team/experiments/albert/dm3-antidoom-20261213/deps/liquid-audio
 WHEEL=/home/shared_tw/laij_team/jp_audio_related/yongmin/audio-bench/wheels/causal_conv1d-1.7.0-cp312-cp312-linux_x86_64.whl
 mkdir -p "$OUT"
 G=$(visible_gpus 0,1,2,3,4,5,6,7)

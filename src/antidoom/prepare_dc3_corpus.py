@@ -21,12 +21,12 @@ def profile_key(system: str) -> str | None:
     return hashlib.sha256("".join(parts[0].split()).encode()).hexdigest()
 
 
-def rows(root: Path, language: str):
+def rows(roots: list[Path], language: str):
     column = "conversations" if language == "en" else "conversations_translated"
     seen = set()
-    for file in sorted(root.rglob("*.parquet")):
+    for file in sorted(file for root in roots for file in root.rglob("*.parquet")):
         names = pq.read_schema(file).names
-        if column not in names or "conversation_id" not in names:
+        if column not in names or not ({"conversation_id", "id"} & set(names)):
             continue
         columns = [
             c
@@ -34,6 +34,11 @@ def rows(root: Path, language: str):
                 column,
                 *(["conversations"] if language == "ja" else []),
                 "conversation_id",
+                "id",
+                "source",
+                "sampling_base_id",
+                "sampling_source_conversation_id",
+                "original_id",
                 "assistant_name",
                 "original_conversation_id",
                 "source_conversation_id",
@@ -43,7 +48,8 @@ def rows(root: Path, language: str):
         ]
         for batch in pq.ParquetFile(file).iter_batches(batch_size=512, columns=columns):
             for row in batch.to_pylist():
-                cid = str(row["conversation_id"])
+                cid = str(row.get("id") or row.get("conversation_id"))
+                row["conversation_id"] = cid
                 if cid in seen:
                     raise ValueError(f"duplicate source ID {language}/{cid}")
                 seen.add(cid)
@@ -77,7 +83,7 @@ class Families:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", type=Path, required=True)
+    ap.add_argument("--source", type=Path, nargs="+", required=True)
     ap.add_argument("--language", choices=("en", "ja"), required=True)
     ap.add_argument("--outputs", type=Path, nargs=3, required=True)
     args = ap.parse_args()
@@ -88,9 +94,26 @@ def main():
         for row, conv in rows(root, language):
             identity = "2id/" + str(row["conversation_id"])
             families.find(identity)
-            for name in ("original_conversation_id", "source_conversation_id", "parent_conversation_id"):
+            for name in (
+                "id",
+                "original_conversation_id",
+                "source_conversation_id",
+                "parent_conversation_id",
+                "sampling_base_id",
+                "sampling_source_conversation_id",
+                "original_id",
+            ):
                 if row.get(name):
                     families.union(identity, "2id/" + str(row[name]))
+            source = row.get("source")
+            if isinstance(source, str) and source.startswith("{"):
+                source = json.loads(source)
+            if isinstance(source, dict):
+                original = source.get("original") or {}
+                for name in ("id", "conversation_id", "original_id", "sampling_base_id", "merge_identity"):
+                    if original.get(name):
+                        families.union(identity, "2id/" + str(original[name]))
+                counts[language + "/source_ancestry"] += 1
             english = row.get("conversations")
             if english and (anchor := profile_key(english[0]["content"])):
                 families.union(identity, "0profile-en/" + anchor)
@@ -121,7 +144,7 @@ def main():
         for language, root in sources:
             for row, conv in rows(root, language):
                 family = families.find("2id/" + str(row["conversation_id"]))
-                digest = hashlib.sha256(("dc3-antidoom-split-v1/" + family).encode()).hexdigest()
+                digest = hashlib.sha256(("dm3-antidoom-split-v1/" + family).encode()).hexdigest()
                 bucket = int(digest[:8], 16) % 20
                 split = "selection" if bucket == 0 else "test" if bucket == 1 else "train"
                 membership[split].add(digest)
@@ -160,7 +183,7 @@ def main():
     for first, second in (("train", "selection"), ("train", "test"), ("selection", "test")):
         assert not membership[first] & membership[second]
     report = {
-        "sources": {language: str(root) for language, root in sources},
+        "sources": {language: [str(path) for path in root] for language, root in sources},
         "counts": dict(counts),
         "family_counts": {split: len(values) for split, values in membership.items()},
         "split": "source/ancestor/profile components; shared English basic profile anchors translated Japanese; hash90/5/5",

@@ -62,9 +62,9 @@ def main():
     wav_path.write_bytes(clip)
     wav, sr = sf.read(wav_path, dtype="float32", always_2d=True)
     system = (
-        "You are Claire, a personal in-car assistant."
+        "You are Claire, a personal smart home assistant."
         if args.language == "en"
-        else "あなたはクレアです。パーソナル車載アシスタントです。"
+        else "あなたはクレアです。スマートホームアシスタントです。"
     )
     chat = ChatState(proc)
     chat.new_turn("system")

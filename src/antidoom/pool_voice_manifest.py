@@ -57,7 +57,7 @@ def main():
                 raise ValueError(f"duplicate pool ID {cid}")
             seen.add(cid)
             voice = users[
-                int.from_bytes(hashlib.sha256(("dc3-antidoom-voice-v1/" + cid).encode()).digest()[:8], "little")
+                int.from_bytes(hashlib.sha256(("dm3-antidoom-voice-v1/" + cid).encode()).digest()[:8], "little")
                 % len(users)
             ]
             contexts.append(

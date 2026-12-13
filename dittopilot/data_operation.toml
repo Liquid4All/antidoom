@@ -1,5 +1,5 @@
-[dc3-antidoom-qualify]
-description = "Qualify selected DC3 HF model framing, audio context replay, LoRA gradients and nonmutating merged export using a real USER waveform; emits implementation evidence only."
+[dm3-antidoom-qualify]
+description = "Qualify selected DM3 HF model framing, audio context replay, LoRA gradients and nonmutating merged export using a real USER waveform; emits implementation evidence only."
 command = "bash scripts/audio/qualify.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{language}}"
 supported_inputs = ["local"]
 supported_outputs = ["local"]
@@ -11,29 +11,29 @@ input_model_formats = ["hf"]
 gpus = 1
 time = "01:00:00"
 
-[dc3-antidoom-qualify.args.language]
+[dm3-antidoom-qualify.args.language]
 type = "str"
 choices = ["en", "ja"]
 description = "Model language and its expected audio cadence."
 
-[dc3-antidoom-split-corpora]
+[dm3-antidoom-split-corpora]
 description = "Project one current native text corpus into train, selection and test with connected source/profile families; English profile anchors also bind Japanese translations. Output order train/selection/test."
-command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --source '{{dataset_path}}' --language {{language}} --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}'"
+command = ".venv/bin/python -m antidoom.prepare_dc3_corpus --source {{dataset_paths}} --language {{language}} --outputs '{{output_dataset_path_0}}' '{{output_dataset_path_1}}' '{{output_dataset_path_2}}'"
 supported_inputs = ["local"]
 supported_outputs = ["local"]
 min_inputs = 1
-max_inputs = 1
+max_inputs = 2
 min_outputs = 3
 max_outputs = 3
 gpus = 0
 time = "02:00:00"
 
-[dc3-antidoom-split-corpora.args.language]
+[dm3-antidoom-split-corpora.args.language]
 type = "str"
 choices = ["en", "ja"]
 description = "Input corpus language."
 
-[dc3-antidoom-voice-plan]
+[dm3-antidoom-voice-plan]
 description = "Create exact USER-only TTS manifests from a synthetic pool and frozen acoustic reference assets, preserving model system context and incoming events separately."
 command = ".venv/bin/python -m antidoom.pool_voice_manifest --pool '{{dataset_path_0}}' --bank '{{dataset_path_1}}' --output '{{output_dataset_path}}' --language {{language}} --split {{split}}"
 supported_inputs = ["local"]
@@ -45,17 +45,17 @@ max_outputs = 1
 gpus = 0
 time = "02:00:00"
 
-[dc3-antidoom-voice-plan.args.language]
+[dm3-antidoom-voice-plan.args.language]
 type = "str"
 choices = ["en", "ja"]
 description = "Qualified USER TTS routing profile."
 
-[dc3-antidoom-voice-plan.args.split]
+[dm3-antidoom-voice-plan.args.split]
 type = "str"
 choices = ["train", "selection", "test"]
 description = "Explicit pool split; carried through mining and enforced by training."
 
-[dc3-antidoom-audio-assemble]
+[dm3-antidoom-audio-assemble]
 description = "Reconcile every native USER TTS clip with exact pool IDs and ordered source text, without voicing system/events or dropping failures."
 command = ".venv/bin/python -m antidoom.assemble_pool_audio --prepared '{{dataset_path_0}}' --voiced '{{dataset_path_1}}' --output '{{output_dataset_path}}' --language {{language}}"
 supported_inputs = ["local"]
@@ -67,12 +67,12 @@ max_outputs = 1
 gpus = 0
 time = "02:00:00"
 
-[dc3-antidoom-audio-assemble.args.language]
+[dm3-antidoom-audio-assemble.args.language]
 type = "str"
 choices = ["en", "ja"]
 description = "Native TTS shard layout."
 
-[dc3-antidoom-conditions]
+[dm3-antidoom-conditions]
 description = "Stream clean USER WAVs into deterministic sound conditions; train uses two of five, held-out uses all eight; preserve explicit source split."
 command = "bash scripts/audio/conditions.sh '{{dataset_path}}' '{{output_dataset_path}}' {{mode}}"
 supported_inputs = ["local"]
@@ -84,12 +84,12 @@ max_outputs = 1
 gpus = 0
 time = "04:00:00"
 
-[dc3-antidoom-conditions.args.mode]
+[dm3-antidoom-conditions.args.mode]
 type = "str"
 choices = ["train", "rest", "heldout"]
 description = "First two training conditions, remaining three, or eight held-out conditions."
 
-[dc3-antidoom-rollout]
+[dm3-antidoom-rollout]
 description = "Replay a complete spoken-input condition manifest with checkpoint-specific cadence and plain tools, mining token preferences and reporting loops separately from budgets/errors."
 command = "bash scripts/audio/run_manifest.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{temperature}} {{processes_per_gpu}} {{max_steps}}"
 supported_inputs = ["local"]
@@ -102,22 +102,22 @@ input_model_formats = ["hf"]
 gpus = 8
 time = "12:00:00"
 
-[dc3-antidoom-rollout.args.temperature]
+[dm3-antidoom-rollout.args.temperature]
 type = "float"
 default = 0.1
 description = "Text sampling:0.1 for mining,0 for deployment-style held-out evaluation."
 
-[dc3-antidoom-rollout.args.processes_per_gpu]
+[dm3-antidoom-rollout.args.processes_per_gpu]
 type = "int"
 default = 3
 description = "Independent single-conversation workers sharing each allocated GPU."
 
-[dc3-antidoom-rollout.args.max_steps]
+[dm3-antidoom-rollout.args.max_steps]
 type = "int"
 default = 4096
 description = "Text-token/audio-frame steps per pass."
 
-[dc3-antidoom-rollout-2nodes]
+[dm3-antidoom-rollout-2nodes]
 description = "Replay a complete spoken-input condition manifest with checkpoint-specific cadence and plain tools, mining token preferences and reporting loops separately from budgets/errors."
 command = "bash scripts/audio/run_manifest.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{temperature}} {{processes_per_gpu}} {{max_steps}}"
 supported_inputs = ["local"]
@@ -131,22 +131,22 @@ gpus = 8
 nodes = 2
 time = "24:00:00"
 
-[dc3-antidoom-rollout-2nodes.args.temperature]
+[dm3-antidoom-rollout-2nodes.args.temperature]
 type = "float"
 default = 0.1
 description = "Text sampling:0.1 for mining,0 for deployment-style held-out evaluation."
 
-[dc3-antidoom-rollout-2nodes.args.processes_per_gpu]
+[dm3-antidoom-rollout-2nodes.args.processes_per_gpu]
 type = "int"
 default = 3
 description = "Independent single-conversation workers sharing each allocated GPU."
 
-[dc3-antidoom-rollout-2nodes.args.max_steps]
+[dm3-antidoom-rollout-2nodes.args.max_steps]
 type = "int"
 default = 4096
 description = "Text-token/audio-frame steps per pass."
 
-[dc3-antidoom-qualify-conditions]
+[dm3-antidoom-qualify-conditions]
 description = "Compare all eight sound conditions with one and eight CPU workers against a frozen existing condition set, requiring identical WAV bytes, traces and ordered replay inputs. Inputs:voiced source, frozen conditions."
 command = """
 AUG_WORKERS=1 bash scripts/audio/conditions.sh '{{dataset_path_0}}' '{{output_dataset_path_0}}' heldout
@@ -163,7 +163,7 @@ max_outputs = 2
 gpus = 0
 time = "01:00:00"
 
-[dc3-antidoom-audio-assemble-native-quarantine]
+[dm3-antidoom-audio-assemble-native-quarantine]
 description = "Reconcile English USER audio under the qualified native retry-retain/quarantine-unavailable policy. Verify three deterministic zero-code native readings before quarantining a whole conversation; preserve every record and all other exact-coverage gates."
 command = ".venv/bin/python -m antidoom.assemble_pool_audio --prepared '{{dataset_path_0}}' --voiced '{{dataset_path_1}}' --output '{{output_dataset_path}}' --language en --technical-failure-policy quarantine-unavailable-v1"
 supported_inputs = ["local"]
@@ -175,7 +175,7 @@ max_outputs = 1
 gpus = 0
 time = "02:00:00"
 
-[dc3-antidoom-qualify-short-input]
+[dm3-antidoom-qualify-short-input]
 description = "Qualify native20msminimum padding on the two real12msEnglish filler clips, unchanged normal input, exact FTPO context replay and finite encoder/language-model outputs. Source WAVs remain immutable."
 command = "bash scripts/audio/qualify_short.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}'"
 supported_inputs = ["local"]
@@ -188,7 +188,7 @@ input_model_formats = ["hf"]
 gpus = 1
 time = "01:00:00"
 
-[dc3-antidoom-collect-pairs]
+[dm3-antidoom-collect-pairs]
 description = "Collect two completed training-only mining phases with identical base weights/protocol/sampling. Verify every preference against its committed generation and refuse overlap or held-out data."
 command = ".venv/bin/python -m antidoom.collect_audio_pairs --input '{{dataset_path_0}}' --input '{{dataset_path_1}}' --output '{{output_dataset_path}}'"
 supported_inputs = ["local"]
@@ -200,7 +200,7 @@ max_outputs = 1
 gpus = 0
 time = "01:00:00"
 
-[dc3-antidoom-qualify-frontend]
+[dm3-antidoom-qualify-frontend]
 description = "Compare legacy/v3 frontend tensors and CPU/GPU RNG consumption on every frozen held-out USER waveform; do not claim bitwise full-rollout determinism."
 command = "bash scripts/audio/qualify_frontend.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}'"
 supported_inputs = ["local"]
@@ -213,7 +213,7 @@ input_model_formats = ["hf"]
 gpus = 1
 time = "01:00:00"
 
-[dc3-antidoom-select-rest-budget]
+[dm3-antidoom-select-rest-budget]
 description = "Select a deterministic proportional training-only subset of complete REST conversations, retaining all three complementary conditions and every nonempty shape/request-family/incoming-event stratum. Preserve original WAVs."
 command = ".venv/bin/python -m antidoom.select_rest_budget --source '{{dataset_path}}' --output '{{output_dataset_path}}' --max-conversations {{max_conversations}}"
 supported_inputs = ["local"]
@@ -225,7 +225,7 @@ max_outputs = 1
 gpus = 0
 time = "01:00:00"
 
-[dc3-antidoom-select-rest-budget.args.max_conversations]
+[dm3-antidoom-select-rest-budget.args.max_conversations]
 type = "int"
 default = 15000
 description = "Whole conversations to select; every selected conversation retains its three complementary conditions."
