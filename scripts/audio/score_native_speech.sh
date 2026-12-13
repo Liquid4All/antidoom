@@ -31,7 +31,14 @@ for case in sorted((source / "cases").iterdir()):
     match = re.search(r'^speech: (".*")$', log, re.MULTILINE)
     text = re.sub(r"<\|[^|]*\|>", "", json.loads(match[1])).strip() if match else ""
     if not text or text == "<pass>":
-        excluded.append({"id": case.name, "reason": "no emitted spoken text or intentional pass"})
+        decisions = [json.loads(value) for value in re.findall(r'^decision\[\d+\]: (".*")$', log, re.MULTILINE)]
+        if text == "<pass>" or "<pass>" in decisions:
+            reason = "intentional pass"
+        elif not match and len(decisions) == 4:
+            reason = "native probe exhausted its four decision rounds before speech"
+        else:
+            reason = "empty emitted spoken text" if match else "no speech pass; inspect native case result"
+        excluded.append({"id": case.name, "reason": reason})
         continue
     # Missing/empty WAVs remain eligible so the scorer records loading/signal failures.
     records.append({"id": case.name, "text": text, "audio": str(case / "reply.wav")})
