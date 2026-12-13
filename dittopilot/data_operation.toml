@@ -71,3 +71,48 @@ time = "02:00:00"
 type = "str"
 choices = ["en", "ja"]
 description = "Native TTS shard layout."
+
+[dc3-antidoom-conditions]
+description = "Stream clean USER WAVs into deterministic sound conditions; train uses two of five, held-out uses all eight; preserve explicit source split."
+command = "bash scripts/audio/conditions.sh '{{dataset_path}}' '{{output_dataset_path}}' {{mode}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+gpus = 0
+time = "04:00:00"
+
+[dc3-antidoom-conditions.args.mode]
+type = "str"
+choices = ["train", "rest", "heldout"]
+description = "First two training conditions, remaining three, or eight held-out conditions."
+
+[dc3-antidoom-rollout]
+description = "Replay a complete spoken-input condition manifest with checkpoint-specific cadence and plain tools, mining token preferences and reporting loops separately from budgets/errors."
+command = "bash scripts/audio/run_manifest.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{temperature}} {{processes_per_gpu}} {{max_steps}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 8
+time = "12:00:00"
+
+[dc3-antidoom-rollout.args.temperature]
+type = "float"
+default = 0.1
+description = "Text sampling:0.1 for mining,0 for deployment-style held-out evaluation."
+
+[dc3-antidoom-rollout.args.processes_per_gpu]
+type = "int"
+default = 3
+description = "Independent single-conversation workers sharing each allocated GPU."
+
+[dc3-antidoom-rollout.args.max_steps]
+type = "int"
+default = 4096
+description = "Text-token/audio-frame steps per pass."

@@ -2,8 +2,8 @@
 
 Each conversation is rolled out the way the deployed voice engine runs it (llama-liquid-audio-server
 driven by denso-demo): per user turn, a text-only decision pass that opens with a tool call,
-<|mixed_start|> or <pass>; tool calls are answered [{"status": "ok"}] up to four rounds; after
-<|mixed_start|> a speech pass in a new assistant turn interleaves 6 text tokens with 9 audio frames.
+<|mixed_start|> or <pass>; tool calls use plain tool-role results up to eight rounds; after
+<|mixed_start|> a speech pass uses the checkpoint's text/audio cadence in a new assistant turn.
 The model's own replies, audio included, stay in the context for later turns. A row's callee events
 (system messages the platform sends unprompted) come after the system prompt, each answered with the same
 passes before the first user turn.
@@ -40,7 +40,6 @@ from antidoom.sampling import select_chosen_tokens
 from antidoom.tokens import TokenState, decode_token
 
 TOOL_RESULT = '[{"status": "ok"}]'
-MAX_TOOL_ROUNDS = 4
 AUDIO_EOS = 2048
 CHECK_EVERY = 32
 
@@ -141,6 +140,24 @@ class Rollout:
     def _embed_text(self, tid: int):
         return self.model.lfm.embed_tokens(torch.tensor([[tid]], device=self.model.lfm.device))
 
+    def _audio_frame(self, hidden):
+        """Native codebook rule: only codebook zero can sample the audio EOS."""
+        model = self.model
+        depth = model.depth_linear(hidden).reshape(model.codebooks, model.depthformer_dim)
+        token, cache, output = torch.zeros_like(depth[0]), None, []
+        for index in range(model.codebooks):
+            value, cache = model.depthformer.forward_cached((depth[index] + token)[None, None, :], cache)
+            logits = model.depth_embeddings[index].get_logits(value.squeeze()).float()
+            if index:
+                logits[AUDIO_EOS] = -float("inf")
+            logits = logits / self.protocol.audio_temperature
+            floor = torch.topk(logits, self.protocol.audio_top_k).values[-1]
+            logits = logits.masked_fill(logits < floor, -float("inf"))
+            sampled = torch.multinomial(logits.softmax(0), 1)
+            output.append(sampled)
+            token = model.depth_embeddings[index](sampled).squeeze()
+        return torch.cat(output)
+
     def decision(self, chat) -> tuple[str, Segment]:
         """Text-only pass, mirroring runner.cpp's decision-turn rules.
 
@@ -202,9 +219,7 @@ class Rollout:
                     text_mode, left = False, self.model.conf.interleaved_n_audio
                 emb = self._embed_text(tid)
             else:
-                frame = self.model._sample_audio_frame(
-                    hidden, temperature=self.protocol.audio_temperature, top_k=self.protocol.audio_top_k
-                )
+                frame = self._audio_frame(hidden)
                 if not left and not text_done:
                     text_mode, left = True, self.model.conf.interleaved_n_text
                 if frame[0] == AUDIO_EOS:

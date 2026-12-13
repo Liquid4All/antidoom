@@ -13,7 +13,7 @@ class AudioProtocol:
     audio_temperature: float = 0.8
     audio_top_k: int = 4
     seed: int = 3407
-    version: int = 1
+    version: int = 2
 
     def __post_init__(self):
         if self.tool_format not in {"plain", "wrapped"}:

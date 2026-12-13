@@ -1,0 +1,31 @@
+[dc3-antidoom-ftpo]
+mode = "dpo"
+modality = "audio"
+description = "Audio FTPO with frozen encoder/audio heads, explicit plain-tool mined contexts, periodic nonmutating BF16 merged saves and final BF16 HF checkpoint."
+command = "bash scripts/audio/train_dc3.sh '{{input_model_path}}' '{{input_dataset_path}}' '{{output_model_path}}' '{{step_checkpoints_dir}}' {{save_every}} {{num_epochs}} {{max_train_examples}}"
+min_input_models = 1
+max_input_models = 1
+input_formats = ["hf"]
+min_input_datasets = 1
+max_input_datasets = 1
+output_formats = ["hf"]
+output_precision = "bf16"
+gpus = 8
+nodes = 1
+tasks_per_node = 1
+time = "08:00:00"
+
+[dc3-antidoom-ftpo.args.save_every]
+type = "int"
+default = 50
+description = "Save intermediate full BF16 checkpoints every N optimizer steps and at the end."
+
+[dc3-antidoom-ftpo.args.num_epochs]
+type = "float"
+default = 1.0
+description = "Epoch budget, without chosen_win early stopping."
+
+[dc3-antidoom-ftpo.args.max_train_examples]
+type = "int"
+default = 12000
+description = "Cap before preference balancing; read the kept count from train_summary.json."
