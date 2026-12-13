@@ -400,7 +400,7 @@ def main() -> None:
     # between the two re-runs the conversation and the reader keeps the last pair per key.
     done = {r["key"] for r in _read_jsonl(gen_path) if r.get("status") != "failed"}
     rows = [json.loads(line) for i, line in enumerate(args.input_jsonl.open()) if i % args.num_shards == args.shard]
-    meta_keys = ("conv_id", "condition", "group", "source", "system", "wavs")
+    meta_keys = ("conv_id", "condition", "group", "source", "system", "wavs", "split")
     run_meta = {
         "model": str(args.model),
         "temperature": gen.temperature,

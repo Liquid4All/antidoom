@@ -32,3 +32,42 @@ time = "02:00:00"
 type = "str"
 choices = ["en", "ja"]
 description = "Input corpus language."
+
+[dc3-antidoom-voice-plan]
+description = "Create exact USER-only TTS manifests from a synthetic pool and frozen acoustic reference assets, preserving model system context and incoming events separately."
+command = ".venv/bin/python -m antidoom.pool_voice_manifest --pool '{{dataset_path_0}}' --bank '{{dataset_path_1}}' --output '{{output_dataset_path}}' --language {{language}} --split {{split}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 2
+max_inputs = 2
+min_outputs = 1
+max_outputs = 1
+gpus = 0
+time = "02:00:00"
+
+[dc3-antidoom-voice-plan.args.language]
+type = "str"
+choices = ["en", "ja"]
+description = "Qualified USER TTS routing profile."
+
+[dc3-antidoom-voice-plan.args.split]
+type = "str"
+choices = ["train", "selection", "test"]
+description = "Explicit pool split; carried through mining and enforced by training."
+
+[dc3-antidoom-audio-assemble]
+description = "Reconcile every native USER TTS clip with exact pool IDs and ordered source text, without voicing system/events or dropping failures."
+command = ".venv/bin/python -m antidoom.assemble_pool_audio --prepared '{{dataset_path_0}}' --voiced '{{dataset_path_1}}' --output '{{output_dataset_path}}' --language {{language}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 2
+max_inputs = 2
+min_outputs = 1
+max_outputs = 1
+gpus = 0
+time = "02:00:00"
+
+[dc3-antidoom-audio-assemble.args.language]
+type = "str"
+choices = ["en", "ja"]
+description = "Native TTS shard layout."

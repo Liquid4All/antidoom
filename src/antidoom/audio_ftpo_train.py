@@ -54,6 +54,8 @@ def load_pairs(paths: list[Path]) -> list[dict[str, Any]]:
                 row = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if row.get("split") != "train":
+                raise ValueError(f"refusing preference pair from non-training split: {path}/{row.get('key')}")
             by_key[row["key"]] = row
     return list(by_key.values())
 

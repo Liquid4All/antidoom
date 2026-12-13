@@ -15,6 +15,7 @@ slow   : 0.7x speed only
 phone  : 300-3400 Hz band, 8 kHz round trip, hard clipping at 30% of peak
 far    : reverb + -18 dB + Gaussian noise at 15 dB SNR
 """
+
 import hashlib
 import importlib.util
 import json
@@ -32,7 +33,7 @@ spec = importlib.util.spec_from_file_location("gtm", gtm_path)
 gtm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gtm)
 
-SEED, SOURCE = 20261117, "doomloop-audio-bench-ja"
+SEED, SOURCE = 20261213, "dc3-antidoom-synthetic-v1"
 
 
 def rng_for(key):
@@ -101,51 +102,103 @@ def user_wavs(row):
     out = []
     for t in row["audio_chat"] or []:
         if t and t.get("role") == "user":
-            out.append(next((c["audio"] for c in t["content"] if c.get("modality") == "audio" and c.get("audio")), None))
+            out.append(
+                next((c["audio"] for c in t["content"] if c.get("modality") == "audio" and c.get("audio")), None)
+            )
     return out
 
 
 texts = {json.loads(line)["conv_id"]: json.loads(line) for line in open(text_path)}
-rows = [r for p in sorted(tts_dir.rglob("*.parquet")) for r in pq.read_table(p).to_pylist()]
-convs, missing = {}, []
-for r in rows:
-    cid = r["conversation_id"]
-    wavs = user_wavs(r)
-    if len(wavs) != len(texts[cid]["user_turns"]) or any(w is None for w in wavs):
-        missing.append(cid)
-    else:
-        convs[cid] = wavs
-babble_pool = [w for cid in sorted(convs) for w in convs[cid][:1]]
+
+
+def iter_voiced():
+    for path in sorted(tts_dir.glob("*.parquet")):
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=32):
+            yield from batch.to_pylist()
+
+
+babble_pool = []
+if "babble" in conds:
+    for row in iter_voiced():
+        wavs = user_wavs(row)
+        if wavs and wavs[0]:
+            babble_pool.append((row["conversation_id"], wavs[0]))
+        if len(babble_pool) == 64:
+            break
+    if len(babble_pool) < 5:
+        raise ValueError("babble condition requires at least five conversations")
 
 pick = int(sys.argv[6]) if len(sys.argv) > 6 else 0
 rest = len(sys.argv) > 7 and sys.argv[7] == "rest"
-manifest, traces = [], []
-for cid in sorted(convs):
-    use = conds
-    if pick:
-        picked = sorted(rng_for(f"pick/{cid}").choice(conds, pick, replace=False))
-        use = [c for c in conds if c not in picked] if rest else picked
-    for cond in use:
-        paths = []
-        for i, w in enumerate(convs[cid]):
-            if cond == "aug":
-                w, _, tr = gtm.process_proactive_user_audio(
-                    w, conversation_id=cid, turn_index=i, seed=SEED, source_dataset_id=SOURCE,
-                    music_selected=False, music_manifest=None, augmentation_strength=1.0)
-                traces.append({"conv_id": cid, "turn": i, **{k: tr[k] for k in ("applied_family", "speed_factor", "attenuation_db", "leading_silence_s", "trailing_silence_s")}})
-            elif cond != "clean":
-                w = transform(cond, w, f"{cid}/{i}", [b for b in babble_pool if b is not convs[cid][0]])
-            p = out_dir / cond / f"{cid}__t{i}.wav"
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(w)
-            paths.append(str(p))
-        t = texts[cid]
-        manifest.append({"conv_id": cid, "group": t.get("group", t.get("family")), "source": t.get("source"),
-                         "condition": cond, "system": t["system"], "callee": t.get("callee", []), "wavs": paths})
-with open(out_dir / "manifest.jsonl", "w") as f:
-    for m in manifest:
-        f.write(json.dumps(m, ensure_ascii=False) + "\n")
-with open(out_dir / "aug_traces.jsonl", "w") as f:
-    for t in traces:
-        f.write(json.dumps(t) + "\n")
-print("conversations", len(convs), "missing", len(missing), missing[:10], "manifest rows", len(manifest))
+out_dir.mkdir(parents=True, exist_ok=True)
+count = manifest_rows = 0
+with (out_dir / "manifest.jsonl.tmp").open("w") as manifest, (out_dir / "aug_traces.jsonl").open("w") as traces:
+    for row in iter_voiced():
+        cid = row["conversation_id"]
+        wavs = user_wavs(row)
+        if len(wavs) != len(texts[cid]["user_turns"]) or any(w is None for w in wavs):
+            raise ValueError(f"incomplete USER audio: {cid}")
+        use = conds
+        if pick:
+            picked = sorted(rng_for(f"pick/{cid}").choice(conds, pick, replace=False))
+            use = [c for c in conds if c not in picked] if rest else picked
+        for cond in use:
+            paths = []
+            for i, raw_wav in enumerate(wavs):
+                w = raw_wav
+                if cond == "aug":
+                    w, _, trace = gtm.process_proactive_user_audio(
+                        w,
+                        conversation_id=cid,
+                        turn_index=i,
+                        seed=SEED,
+                        source_dataset_id=SOURCE,
+                        music_selected=False,
+                        music_manifest=None,
+                        augmentation_strength=1.0,
+                    )
+                    traces.write(
+                        json.dumps(
+                            {
+                                "conv_id": cid,
+                                "turn": i,
+                                **{
+                                    k: trace[k]
+                                    for k in (
+                                        "applied_family",
+                                        "speed_factor",
+                                        "attenuation_db",
+                                        "leading_silence_s",
+                                        "trailing_silence_s",
+                                    )
+                                },
+                            }
+                        )
+                        + "\n"
+                    )
+                elif cond != "clean":
+                    w = transform(cond, w, f"{cid}/{i}", [b for other, b in babble_pool if other != cid])
+                path = out_dir / cond / f"{cid}__t{i}.wav"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(w)
+                paths.append(str(path))
+            t = texts[cid]
+            item = {
+                "conv_id": cid,
+                "group": t.get("group", t.get("family")),
+                "source": t.get("source"),
+                "condition": cond,
+                "system": t["system"],
+                "callee": t.get("callee", []),
+                "wavs": paths,
+                "split": t["split"],
+            }
+            manifest.write(json.dumps(item, ensure_ascii=False) + "\n")
+            manifest_rows += 1
+        count += 1
+        if count % 100 == 0:
+            print("augmented conversations", count, "manifest rows", manifest_rows, flush=True)
+if count != len(texts):
+    raise ValueError(f"voiced pool coverage {count}/{len(texts)}")
+(out_dir / "manifest.jsonl.tmp").replace(out_dir / "manifest.jsonl")
+print("conversations", count, "manifest rows", manifest_rows, flush=True)
