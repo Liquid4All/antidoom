@@ -116,3 +116,32 @@ description = "Independent single-conversation workers sharing each allocated GP
 type = "int"
 default = 4096
 description = "Text-token/audio-frame steps per pass."
+
+[dc3-antidoom-rollout-2nodes]
+description = "Replay a complete spoken-input condition manifest with checkpoint-specific cadence and plain tools, mining token preferences and reporting loops separately from budgets/errors."
+command = "bash scripts/audio/run_manifest.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{temperature}} {{processes_per_gpu}} {{max_steps}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 8
+nodes = 2
+time = "24:00:00"
+
+[dc3-antidoom-rollout-2nodes.args.temperature]
+type = "float"
+default = 0.1
+description = "Text sampling:0.1 for mining,0 for deployment-style held-out evaluation."
+
+[dc3-antidoom-rollout-2nodes.args.processes_per_gpu]
+type = "int"
+default = 3
+description = "Independent single-conversation workers sharing each allocated GPU."
+
+[dc3-antidoom-rollout-2nodes.args.max_steps]
+type = "int"
+default = 4096
+description = "Text-token/audio-frame steps per pass."
