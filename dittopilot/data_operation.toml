@@ -225,6 +225,39 @@ max_outputs = 1
 gpus = 0
 time = "01:00:00"
 
+[dc3-antidoom-resume-single-shard]
+description = "Resume one existing logical mining shard on one GPU without changing num_shards, generation identity, committed records or model code; require full original-manifest coverage before success. Stop all other writers first."
+command = "bash scripts/audio/resume_shard.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{temperature}} {{max_steps}} {{shard}} {{num_shards}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 1
+nodes = 1
+tasks_per_node = 1
+time = "04:00:00"
+
+[dc3-antidoom-resume-single-shard.args.temperature]
+type = "float"
+default = 0.1
+description = "Must equal the original mining text temperature."
+
+[dc3-antidoom-resume-single-shard.args.max_steps]
+type = "int"
+default = 4096
+description = "Must equal the original per-pass budget."
+
+[dc3-antidoom-resume-single-shard.args.shard]
+type = "int"
+description = "Existing incomplete logical shard index."
+
+[dc3-antidoom-resume-single-shard.args.num_shards]
+type = "int"
+description = "Original logical shard count, independent of this job's one-GPU allocation."
+
 [dc3-antidoom-select-rest-budget.args.max_conversations]
 type = "int"
 default = 15000
