@@ -32,8 +32,8 @@ docker run --rm --network=host --ipc=host \
   out=$1
   export DEBIAN_FRONTEND=noninteractive
   apt-get -qq update
-  apt-get -qq install -y --no-install-recommends software-properties-common
-  add-apt-repository -y ppa:ubuntu-toolchain-r/test
+  apt-get -qq install -y --no-install-recommends software-properties-common python3.10 python3-apt
+  /usr/bin/python3.10 /usr/bin/add-apt-repository -y ppa:ubuntu-toolchain-r/test
   apt-get -qq update
   apt-get -qq install -y --no-install-recommends gcc-13 g++-13
   pip install "cmake==3.31.6" "ninja==1.11.1.4"
