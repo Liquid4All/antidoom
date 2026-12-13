@@ -29,6 +29,8 @@ def main():
     manifest = [row for file in manifests for row in pq.read_table(file).to_pylist()]
     identity = "id" if args.language == "ja" else "chunk_id"
     expected = {row[identity]: row for row in manifest}
+    if len(expected) != len(manifest):
+        raise ValueError("duplicate planned USER synthesis identity")
     files = (
         sorted(args.voiced.glob("part*/shard_*.parquet"))
         if args.language == "ja"
@@ -36,7 +38,7 @@ def main():
     )
     clips = {}
     for path in files:
-        for index, row in enumerate(pq.read_table(path).to_pylist()):
+        for index, row in enumerate(pq.read_table(path, columns=[identity, "text", "audio"]).to_pylist()):
             key = row[identity]
             if key not in expected or key in clips:
                 raise ValueError(f"unexpected/duplicate TTS clip {key}")
