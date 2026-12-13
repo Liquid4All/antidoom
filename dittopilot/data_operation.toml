@@ -145,3 +145,19 @@ description = "Independent single-conversation workers sharing each allocated GP
 type = "int"
 default = 4096
 description = "Text-token/audio-frame steps per pass."
+
+[dc3-antidoom-qualify-conditions]
+description = "Compare all eight sound conditions with one and eight CPU workers, requiring identical WAV bytes, traces and ordered replay inputs."
+command = """
+AUG_WORKERS=1 bash scripts/audio/conditions.sh '{{dataset_path}}' '{{output_dataset_path_0}}' heldout
+AUG_WORKERS=8 bash scripts/audio/conditions.sh '{{dataset_path}}' '{{output_dataset_path_1}}' heldout
+.venv/bin/python scripts/audio/compare_conditions.py '{{output_dataset_path_0}}' '{{output_dataset_path_1}}'
+"""
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 2
+max_outputs = 2
+gpus = 0
+time = "01:00:00"

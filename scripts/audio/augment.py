@@ -19,7 +19,10 @@ far    : reverb + -18 dB + Gaussian noise at 15 dB SNR
 import hashlib
 import importlib.util
 import json
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -132,72 +135,90 @@ pick = int(sys.argv[6]) if len(sys.argv) > 6 else 0
 rest = len(sys.argv) > 7 and sys.argv[7] == "rest"
 out_dir.mkdir(parents=True, exist_ok=True)
 count = manifest_rows = 0
-with (out_dir / "manifest.jsonl.tmp").open("w") as manifest, (out_dir / "aug_traces.jsonl").open("w") as traces:
-    for row in iter_voiced():
-        cid = row["conversation_id"]
-        wavs = user_wavs(row)
-        if len(wavs) != len(texts[cid]["user_turns"]) or any(w is None for w in wavs):
-            raise ValueError(f"incomplete USER audio: {cid}")
-        use = conds
-        if pick:
-            picked = sorted(rng_for(f"pick/{cid}").choice(conds, pick, replace=False))
-            use = [c for c in conds if c not in picked] if rest else picked
-        for cond in use:
-            paths = []
-            for i, raw_wav in enumerate(wavs):
-                w = raw_wav
-                if cond == "aug":
-                    w, _, trace = gtm.process_proactive_user_audio(
-                        w,
-                        conversation_id=cid,
-                        turn_index=i,
-                        seed=SEED,
-                        source_dataset_id=SOURCE,
-                        music_selected=False,
-                        music_manifest=None,
-                        augmentation_strength=1.0,
+
+
+def process_row(row):
+    items, trace_rows = [], []
+    cid = row["conversation_id"]
+    wavs = user_wavs(row)
+    if len(wavs) != len(texts[cid]["user_turns"]) or any(w is None for w in wavs):
+        raise ValueError(f"incomplete USER audio: {cid}")
+    use = conds
+    if pick:
+        picked = sorted(rng_for(f"pick/{cid}").choice(conds, pick, replace=False))
+        use = [c for c in conds if c not in picked] if rest else picked
+    for cond in use:
+        paths = []
+        for i, raw_wav in enumerate(wavs):
+            w = raw_wav
+            if cond == "aug":
+                w, _, trace = gtm.process_proactive_user_audio(
+                    w,
+                    conversation_id=cid,
+                    turn_index=i,
+                    seed=SEED,
+                    source_dataset_id=SOURCE,
+                    music_selected=False,
+                    music_manifest=None,
+                    augmentation_strength=1.0,
+                )
+                trace_rows.append(
+                    json.dumps(
+                        {
+                            "conv_id": cid,
+                            "turn": i,
+                            **{
+                                k: trace[k]
+                                for k in (
+                                    "applied_family",
+                                    "speed_factor",
+                                    "attenuation_db",
+                                    "leading_silence_s",
+                                    "trailing_silence_s",
+                                )
+                            },
+                        }
                     )
-                    traces.write(
-                        json.dumps(
-                            {
-                                "conv_id": cid,
-                                "turn": i,
-                                **{
-                                    k: trace[k]
-                                    for k in (
-                                        "applied_family",
-                                        "speed_factor",
-                                        "attenuation_db",
-                                        "leading_silence_s",
-                                        "trailing_silence_s",
-                                    )
-                                },
-                            }
-                        )
-                        + "\n"
-                    )
-                elif cond != "clean":
-                    w = transform(cond, w, f"{cid}/{i}", [b for other, b in babble_pool if other != cid])
-                path = out_dir / cond / f"{cid}__t{i}.wav"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(w)
-                paths.append(str(path))
-            t = texts[cid]
-            item = {
-                "conv_id": cid,
-                "group": t.get("group", t.get("family")),
-                "source": t.get("source"),
-                "condition": cond,
-                "system": t["system"],
-                "callee": t.get("callee", []),
-                "wavs": paths,
-                "split": t["split"],
-            }
-            manifest.write(json.dumps(item, ensure_ascii=False) + "\n")
-            manifest_rows += 1
-        count += 1
-        if count % 100 == 0:
-            print("augmented conversations", count, "manifest rows", manifest_rows, flush=True)
+                    + "\n"
+                )
+            elif cond != "clean":
+                w = transform(cond, w, f"{cid}/{i}", [b for other, b in babble_pool if other != cid])
+            path = out_dir / cond / f"{cid}__t{i}.wav"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(w)
+            paths.append(str(path))
+        t = texts[cid]
+        item = {
+            "conv_id": cid,
+            "group": t.get("group", t.get("family")),
+            "source": t.get("source"),
+            "condition": cond,
+            "system": t["system"],
+            "callee": t.get("callee", []),
+            "wavs": paths,
+            "split": t["split"],
+        }
+        items.append(json.dumps(item, ensure_ascii=False) + "\n")
+    return items, trace_rows
+
+
+workers = int(os.environ.get("AUG_WORKERS", "8"))
+if workers < 1:
+    raise ValueError("AUG_WORKERS must be positive")
+with (
+    ThreadPoolExecutor(max_workers=workers) as pool,
+    (out_dir / "manifest.jsonl.tmp").open("w") as manifest,
+    (out_dir / "aug_traces.jsonl").open("w") as traces,
+):
+    iterator = iter(iter_voiced())
+    while batch := list(islice(iterator, 32)):
+        for items, trace_rows in pool.map(process_row, batch):
+            manifest.writelines(items)
+            traces.writelines(trace_rows)
+            manifest_rows += len(items)
+            count += 1
+            if count % 100 == 0:
+                print("augmented conversations", count, "manifest rows", manifest_rows, flush=True)
 if count != len(texts):
     raise ValueError(f"voiced pool coverage {count}/{len(texts)}")
 (out_dir / "manifest.jsonl.tmp").replace(out_dir / "manifest.jsonl")
