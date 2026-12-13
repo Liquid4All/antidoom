@@ -113,7 +113,22 @@ def main():
     rebuilt = ContextBuilder(model, proc).build(pair)
     for key in ("text", "audio_in", "audio_in_lens", "audio_out", "modality_flag"):
         assert torch.equal(getattr(chat, key), getattr(rebuilt, key)), key
+    from jinja2 import Environment
+
+    golden_messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": decision},
+        {"role": "tool", "content": payload},
+    ]
+    golden = (
+        Environment()
+        .from_string((args.model / "chat_template.jinja").read_text())
+        .render(messages=golden_messages, tools=[], bos_token=proc.text.bos_token, add_generation_prompt=True)
+        + "<|mixed_start|>"
+    )
     ids = chat.text[0].tolist()
+    assert ids == proc.text.encode(golden, add_special_tokens=False), "native template and mined token prefix differ"
     assert ids.count(1) == 1
     rendered = proc.text.decode(ids)
     assert ("<|tool_response_start|>" in rendered) == (protocol.tool_format == "wrapped")
@@ -131,7 +146,7 @@ def main():
     with torch.no_grad():
         adapted = last_text_logits(model, emb, proj, True)
     independent_weights = {}
-    with torch.no_grad():
+    with torch.no_grad(), torch.autocast("cuda", enabled=False):
         for name, module in model.named_modules():
             if not hasattr(module, "lora_A"):
                 continue
@@ -214,6 +229,7 @@ def main():
         "bos_once": True,
         "tool_format": protocol.tool_format,
         "replay_exact": True,
+        "native_template_token_prefix_equal": True,
         "gradients_finite": True,
         "snapshot_reload": True,
         "audio_tensors_equal": True,

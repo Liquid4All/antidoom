@@ -37,6 +37,8 @@ def prepare(source: Path, output: Path) -> dict:
         {"role": "user", "content": "Hello"},
         {"role": "assistant", "content": "<|tool_call_start|>[get_time()]<|tool_call_end|>"},
         {"role": "tool", "content": '[{"time": "12:00"}]'},
+        {"role": "assistant", "content": "<|mixed_start|>"},
+        {"role": "assistant", "content": "It is noon.<|text_end|>"},
     ]
     expected = (
         "<|startoftext|>"
@@ -72,6 +74,7 @@ def prepare(source: Path, output: Path) -> dict:
         "prepared_template_sha256": digest(output / "chat_template.jinja"),
         "changed_assets": sorted(changed),
         "rendered_training_frame_equal": True,
+        "golden_cases": ["system", "incoming_event", "tool_result", "mixed_start", "speech_continuation"],
         "reason": "verified English SFT token row and evaluated ChatState path use plain tool-role JSON",
     }
     (output / "antidoom-preparation.json").write_text(json.dumps(report, indent=2) + "\n")
