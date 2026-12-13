@@ -51,6 +51,14 @@ tokenizer and template.
    no chosen-win early stopping. Observe finite updates and one successful periodic export in
    the first full eight-GPU run before launching the other language.
 
+Training disables `model.conformer.sync_max_audio_length` so frozen audio prefills allocate
+caches locally. Independent FTPO ranks can issue different numbers of prefills; a hidden encoder
+collective would conflict with gradient synchronization. Before full training, run
+`dm3-antidoom-qualify-independent-encoder` on each model and its collected preferences. Its
+eight-rank check requires exact global/local-cache embedding equality, no hidden prefill
+collectives, an intentional overlength skip, an uneven final batch, finite BF16 exports and
+final/last-step equality. Derived boundary fixtures are implementation checks only.
+
 Qualification checks exact replay, actual template token prefixes, finite gradients, unchanged
 frozen audio/state/assets, exact independently materialized BF16 tensors and strict reload logits.
 Live adapter versus rounded BF16 drift is reported separately. Periodic export must not mutate
