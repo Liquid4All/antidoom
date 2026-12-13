@@ -12,6 +12,58 @@ import pyarrow.parquet as pq
 
 
 class VoicePoolTests(unittest.TestCase):
+    def test_english_multiple_parts_reassemble_one_logical_user_turn(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prepared, voiced = root / "prepared", root / "voiced"
+            (prepared / "manifest").mkdir(parents=True)
+            (voiced / "clips").mkdir(parents=True)
+            (prepared / "pool.jsonl").write_text(json.dumps({"conv_id": "c", "user_turns": ["First.  Second."]}) + "\n")
+            manifest, clips = [], []
+            for index, target in enumerate(["First.  ", "Second."]):
+                row = {
+                    "chunk_id": str(index),
+                    "conversation_id": "c",
+                    "turn_index": 0,
+                    "part_index": index,
+                    "text": target.strip(),
+                    "target_text": target,
+                }
+                manifest.append(row)
+                wav = io.BytesIO()
+                with wave.open(wav, "wb") as audio:
+                    audio.setnchannels(1)
+                    audio.setsampwidth(2)
+                    audio.setframerate(44100)
+                    audio.writeframes(bytes([index + 1, 0]) * 4410)
+                clips.append({**row, "audio": wav.getvalue()})
+            pq.write_table(pa.Table.from_pylist(manifest), prepared / "manifest/m.parquet")
+            pq.write_table(pa.Table.from_pylist(list(reversed(clips))), voiced / "clips/m.parquet")
+            output = root / "assembled"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "antidoom.assemble_pool_audio",
+                    "--prepared",
+                    str(prepared),
+                    "--voiced",
+                    str(voiced),
+                    "--language",
+                    "en",
+                    "--output",
+                    str(output),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = pq.read_table(output / "voiced.parquet").to_pylist()[0]
+            self.assertEqual(len(row["audio_chat"]), 1)
+            with wave.open(io.BytesIO(row["audio_chat"][0]["content"][0]["audio"])) as audio:
+                self.assertEqual(audio.getnframes(), 8820)
+                self.assertEqual(audio.readframes(8820), b"\x01\x00" * 4410 + b"\x02\x00" * 4410)
+
     def test_user_only_routing_and_exact_audio_reconciliation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
