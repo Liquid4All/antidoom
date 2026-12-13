@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Build the qualified demo adapter in isolation; this CPU operation runs no inference.
+set -euo pipefail
+OUT=$1
+DEMO=ffc643fe83e7d2cc35c49bec1ee39f2152fd2b4c
+LLAMA=cfd980c5354a873318984e8694b3e695da197742
+IMAGE=vllm/vllm-openai-rocm:v0.33.0-rocm72
+mkdir -p "$OUT"
+if [ ! -d "$OUT/source/.git" ]; then
+  git clone --no-checkout git@github.com:Liquid4All/denso-orin-demo.git "$OUT/source"
+fi
+git -C "$OUT/source" checkout --detach "$DEMO"
+git -C "$OUT/source" submodule update --init --recursive
+test "$(git -C "$OUT/source" rev-parse HEAD)" = "$DEMO"
+test "$(git -C "$OUT/source/vendor/llama.cpp" rev-parse HEAD)" = "$LLAMA"
+# No GPU devices are exposed: HIP kernels are compiled explicitly for MI325X/gfx942.
+docker run --rm --network=host --ipc=host \
+  -v /home/shared_tw:/home/shared_tw --entrypoint bash "$IMAGE" -c '
+  set -euo pipefail
+  out=$1
+  pip install "cmake==3.31.6" "ninja==1.11.1.4"
+  gcc --version
+  cmake -S "$out/source" -B "$out/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DDEMO_WERROR=OFF -DGGML_HIP=ON \
+    -DAMDGPU_TARGETS=gfx942 -DGPU_TARGETS=gfx942 -DGGML_NATIVE=OFF
+  cmake --build "$out/build" --target inference_probe denso-demo -j 16
+  chown -R "$2:$3" "$out"
+' bash "$OUT" "$(id -u)" "$(id -g)"
+python3 - "$OUT" "$DEMO" "$LLAMA" "$IMAGE" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+files = [root / "build/src/inference/inference_probe", root / "build/denso-demo"]
+report = dict(zip(("demo_commit", "llama_commit", "container"), sys.argv[2:]))
+report["backend"] = "HIP/gfx942"
+report["inference_executed"] = False
+report["binaries"] = {
+    str(f.relative_to(root)): hashlib.file_digest(f.open("rb"), "sha256").hexdigest()
+    for f in files
+}
+(root / "build-identity.json").write_text(json.dumps(report, indent=2) + "\n")
+print(json.dumps(report), flush=True)
+PY

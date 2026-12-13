@@ -11,6 +11,18 @@ input_model_formats = ["hf"]
 gpus = 1
 time = "01:00:00"
 
+[dm3-antidoom-native-build]
+description = "Build the pinned production smarthome adapter and its native inference probe for HIP/gfx942 in an isolated directory. CPU compilation only."
+command = "bash scripts/audio/build_dm3_native.sh '{{output_dataset_path}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 0
+max_inputs = 0
+min_outputs = 1
+max_outputs = 1
+gpus = 0
+time = "04:00:00"
+
 [dm3-antidoom-qualify.args.language]
 type = "str"
 choices = ["en", "ja"]
