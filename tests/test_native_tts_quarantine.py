@@ -40,7 +40,7 @@ def fixture(root):
         audio.setnchannels(1)
         audio.setsampwidth(2)
         audio.setframerate(44100)
-        audio.writeframes(b"\x01\x00" * 4410)
+        audio.writeframes(b"\x01\x00" * 512)
     pq.write_table(
         pa.Table.from_pylist(
             [{**row, "audio": None if row["chunk_id"] == bad else wav.getvalue()} for row in manifest]
@@ -125,6 +125,8 @@ class NativeQuarantineTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             published = pq.read_table(output / "voiced.parquet").to_pylist()
             self.assertEqual([row["conversation_id"] for row in published], ["keep"])
+            with wave.open(io.BytesIO(published[0]["audio_chat"][0]["content"][0]["audio"])) as audio:
+                self.assertEqual(audio.getnframes(), 512)
             contexts = [json.loads(line) for line in (output / "bench_text.jsonl").read_text().splitlines()]
             self.assertEqual([row["conv_id"] for row in contexts], ["keep"])
             quarantine = json.loads((output / "quarantined-conversations.jsonl").read_text())

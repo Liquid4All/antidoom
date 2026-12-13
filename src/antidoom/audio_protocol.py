@@ -13,7 +13,7 @@ class AudioProtocol:
     audio_temperature: float = 0.8
     audio_top_k: int = 4
     seed: int = 3407
-    version: int = 2
+    version: int = 3
 
     def __post_init__(self):
         if self.tool_format not in {"plain", "wrapped"}:
@@ -28,6 +28,14 @@ class AudioProtocol:
 
     def to_dict(self):
         return asdict(self)
+
+    def add_user_audio(self, chat, wave, sample_rate):
+        if self.version < 3:
+            chat.add_audio(wave, sample_rate)
+            return None
+        from antidoom.audio_input import add_user_audio
+
+        return add_user_audio(chat, wave, sample_rate)
 
 
 def file_sha256(path: Path) -> str:

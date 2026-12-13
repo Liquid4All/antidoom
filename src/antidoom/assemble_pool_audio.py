@@ -59,8 +59,8 @@ def main():
             if not audio:
                 raise ValueError(f"missing TTS waveform {key}; recover this clip before publication")
             with wave.open(io.BytesIO(audio)) as wav:
-                if wav.getnchannels() != 1 or wav.getsampwidth() != 2 or wav.getnframes() < wav.getframerate() / 10:
-                    raise ValueError(f"invalid/short USER WAV {key}")
+                if wav.getnchannels() != 1 or wav.getsampwidth() != 2 or wav.getnframes() == 0:
+                    raise ValueError(f"invalid/empty USER WAV {key}")
             clips[key] = (path, index)
     if seen_clips != set(expected) or set(clips) | set(unavailable) != set(expected):
         raise ValueError(f"TTS coverage {len(clips)}/{len(expected)}; missing {list(set(expected) - set(clips))[:10]}")

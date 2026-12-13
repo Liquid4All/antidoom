@@ -145,7 +145,9 @@ class ContextBuilder:
             else:
                 wav, sr = sf.read(turn["wav"], dtype="float32", always_2d=True)
                 chat.new_turn("user")
-                chat.add_audio(torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
+                trace = protocol.add_user_audio(chat, torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
+                if "input_audio" in turn and trace != turn["input_audio"]:
+                    raise ValueError("USER audio frontend replay differs from the mined trace")
             chat.end_turn()
             for p in turn["passes"]:
                 if p["kind"] == "tool":

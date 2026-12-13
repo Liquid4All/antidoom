@@ -174,3 +174,16 @@ min_outputs = 1
 max_outputs = 1
 gpus = 0
 time = "02:00:00"
+
+[dc3-antidoom-qualify-short-input]
+description = "Qualify native20msminimum padding on the two real12msEnglish filler clips, unchanged normal input, exact FTPO context replay and finite encoder/language-model outputs. Source WAVs remain immutable."
+command = "bash scripts/audio/qualify_short.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 1
+time = "01:00:00"

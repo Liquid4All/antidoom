@@ -305,19 +305,22 @@ class Rollout:
             else [("event", e) for e in row.get("callee") or []] + [("wav", p) for p in row["wavs"]]
         )
         for ti, (kind, value) in enumerate(inputs):
+            input_audio = None
             if kind == "event":
                 chat.new_turn("system")
                 chat.add_text(value)
             else:
                 wav, sr = self._load(value)
-                if wav.shape[1] < sr // 10:
-                    raise ValueError(f"user audio shorter than 0.1 s: {value}")
+                if wav.shape[1] == 0:
+                    raise ValueError(f"empty user audio: {value}")
                 chat.new_turn("user")
-                chat.add_audio(wav, sr)
+                input_audio = self.protocol.add_user_audio(chat, wav, sr)
             chat.end_turn()
             # passes replay the context in order: decision / tool / speech, each with its segment.
             passes: list[dict[str, Any]] = []
             turns.append({kind: value, "passes": passes})
+            if input_audio is not None:
+                turns[-1]["input_audio"] = input_audio
             for rnd in range(self.protocol.max_tool_rounds + 1):
                 chat.new_turn("assistant")
                 kind, seg = self.decision(chat)
@@ -364,7 +367,13 @@ class Rollout:
 
 
 def _strip(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{"passes": [{k: v for k, v in p.items() if k != "seg"} for p in t["passes"]]} for t in turns]
+    return [
+        {
+            "passes": [{k: v for k, v in p.items() if k != "seg"} for p in t["passes"]],
+            **({"input_audio": t["input_audio"]} if "input_audio" in t else {}),
+        }
+        for t in turns
+    ]
 
 
 def main() -> None:
