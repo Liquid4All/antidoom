@@ -12,7 +12,7 @@ from safetensors.torch import load_file
 
 from antidoom.audio_ftpo_train import ContextBuilder, input_embeddings, last_text_logits, save_snapshot
 from antidoom.audio_mine import Rollout, Segment
-from antidoom.audio_protocol import AudioProtocol
+from antidoom.audio_protocol import AudioProtocol, checkpoint_tool_format
 from antidoom.config import load_config
 
 
@@ -42,7 +42,7 @@ def main():
         }
     else:
         raise ValueError("English generated-lead policy file is required")
-    protocol = AudioProtocol()
+    protocol = AudioProtocol(tool_format=checkpoint_tool_format(args.model))
     source_file = None
     clip = None
     for path in sorted(args.source.rglob("*.parquet")):
@@ -88,7 +88,7 @@ def main():
     chat.end_turn()
     payload = '[{"current_temperature": 20, "target_temperature": 22}]'
     chat.new_turn("tool")
-    chat.add_text(payload)
+    chat.add_text(protocol.tool_text(payload))
     chat.end_turn()
     chat.new_turn("assistant")
     prefix_ids = proc.text.encode("<|mixed_start|>", add_special_tokens=False)
@@ -116,7 +116,7 @@ def main():
     ids = chat.text[0].tolist()
     assert ids.count(1) == 1
     rendered = proc.text.decode(ids)
-    assert "<|tool_response_start|>" not in rendered
+    assert ("<|tool_response_start|>" in rendered) == (protocol.tool_format == "wrapped")
     model.requires_grad_(False)
     model.lfm = get_peft_model(model.lfm, LoraConfig(r=8, lora_alpha=8, target_modules=["q_proj"], bias="none"))
     emb = input_embeddings(model, rebuilt)
@@ -155,7 +155,7 @@ def main():
         "cadence": [6, expected_audio],
         "policy": policy,
         "bos_once": True,
-        "plain_tools": True,
+        "tool_format": protocol.tool_format,
         "replay_exact": True,
         "gradients_finite": True,
         "snapshot_reload": True,

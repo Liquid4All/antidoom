@@ -54,3 +54,13 @@ def bind_run(path: Path, identity: dict) -> str:
     if not path.exists():
         path.write_text(encoded + "\n")
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def checkpoint_tool_format(model: Path) -> str:
+    """Read the tool framing the checkpoint's native template applies."""
+    template = (model / "chat_template.jinja").read_text()
+    start = "<|tool_response_start|>" in template
+    end = "<|tool_response_end|>" in template
+    if start != end:
+        raise ValueError("checkpoint template has an incomplete tool-result wrapper")
+    return "wrapped" if start else "plain"

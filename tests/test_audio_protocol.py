@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from antidoom.audio_protocol import AudioProtocol, bind_run
+from antidoom.audio_protocol import AudioProtocol, bind_run, checkpoint_tool_format
 
 
 class ProtocolTests(unittest.TestCase):
@@ -19,6 +19,18 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(AudioProtocol().tool_text(payload), payload)
         with self.assertRaises(ValueError):
             AudioProtocol(audio_top_k=0)
+
+    def test_checkpoint_native_tool_framing_distinguishes_languages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "chat_template.jinja"
+            template.write_text("{{ content }}")
+            self.assertEqual(checkpoint_tool_format(root), "plain")
+            template.write_text("<|tool_response_start|>{{ content }}<|tool_response_end|>")
+            self.assertEqual(checkpoint_tool_format(root), "wrapped")
+            template.write_text("<|tool_response_start|>{{ content }}")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                checkpoint_tool_format(root)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ import soundfile as sf
 import torch
 from torch import nn
 
-from antidoom.audio_protocol import AudioProtocol, bind_run, file_sha256
+from antidoom.audio_protocol import AudioProtocol, bind_run, checkpoint_tool_format, file_sha256
 from antidoom.config import GenerationConfig, load_config
 from antidoom.generate import select_rejected_token_index_token_aware
 from antidoom.repetition import find_inner_repetition
@@ -386,7 +386,7 @@ def main() -> None:
     ap.add_argument("--max-steps", type=int, default=4096)
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--num-shards", type=int, default=1)
-    ap.add_argument("--tool-format", choices=("plain", "wrapped"), default="plain")
+    ap.add_argument("--tool-format", choices=("auto", "plain", "wrapped"), default="auto")
     ap.add_argument("--max-tool-rounds", type=int, default=8)
     ap.add_argument("--audio-temperature", type=float, default=0.8)
     ap.add_argument("--audio-top-k", type=int, default=4)
@@ -399,7 +399,11 @@ def main() -> None:
     if args.temp is not None:
         gen.temperature = args.temp
     protocol = AudioProtocol(
-        args.tool_format, args.max_tool_rounds, args.audio_temperature, args.audio_top_k, args.seed
+        checkpoint_tool_format(Path(args.model)) if args.tool_format == "auto" else args.tool_format,
+        args.max_tool_rounds,
+        args.audio_temperature,
+        args.audio_top_k,
+        args.seed,
     )
     torch.manual_seed(args.seed)
     model = LFM2AudioModel.from_pretrained(Path(args.model), device="cuda", dtype=torch.bfloat16).eval()
@@ -410,6 +414,7 @@ def main() -> None:
     identity = {
         "model": str(Path(args.model).resolve()),
         "model_weights_sha256": file_sha256(Path(args.model) / "model.safetensors"),
+        "checkpoint_template_sha256": file_sha256(Path(args.model) / "chat_template.jinja"),
         "input_sha256": file_sha256(args.input_jsonl),
         "config_sha256": file_sha256(args.config),
         "protocol": protocol.to_dict(),
