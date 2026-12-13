@@ -41,9 +41,11 @@ tokenizer and template.
    `dm3-antidoom-select-rest-budget` when a top-up is needed.
 5. Mine with `dm3-antidoom-rollout-2nodes` at text temperature 0.1, three workers per GPU and 4096
    steps per pass. Audio sampling is temperature 0.8/top-k 4, eight tool rounds, protocol v3.
-   `dm3-antidoom-collect-pairs` requires complete, nonoverlapping training phases with matching
-   model, protocol and sampling identities. Aim for roughly 5000 raw preferences; inspect the
-   retained distribution after balancing.
+   `dm3-antidoom-collect-pairs` combines complete, nonoverlapping phases with matching model,
+   protocol and sampling identities; `dm3-antidoom-collect-one-phase` accepts the first phase
+   when no top-up is needed. Both exclude and record preferences whose context reaches eight
+   tool results in any single turn, including earlier turns. Aim for roughly 5000 raw preferences;
+   inspect the retained distribution after balancing.
 6. `dm3-antidoom-ftpo` trains only the language backbone: BF16, LR 1.2e-5, LoRA r512/alpha128,
    effective global batch 16, one epoch, cap 12,000 examples, save every five optimizer steps,
    no chosen-win early stopping. Observe finite updates and one successful periodic export in
@@ -60,7 +62,9 @@ Use text temperature zero for selection and final-test loop replays. Preserve co
 inference failures, detected loops, tool/speech budgets, empty speech, lengths, condition, prompt
 shape, request-family and incoming-event cohorts. Synthetic tool replies are canned; this benchmark
 does not establish tool semantics or full native numerical parity. Its PyTorch RNG differs from
-the native runtime's seed-zero sampler.
+the native runtime's seed-zero sampler. HF v3 permits a ninth decision after eight tool results,
+while the native demo stops immediately after result eight. Keep boundary outcomes visible and
+exclude preferences beyond that boundary at collection.
 
 Select periodic checkpoints with the selection pool and the existing pinned 1850-case r130
 regression evaluations, using local Gemma simulator/judge models. Fix candidate IDs before running
