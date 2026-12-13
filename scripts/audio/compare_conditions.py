@@ -26,6 +26,5 @@ def manifest(root):
 if manifest(left) != manifest(right):
     raise ValueError("ordered replay metadata differs")
 report = {"wav_files": len(files), "wav_bytes_exact": True, "ordered_metadata_exact": True, "traces_exact": True}
-for root in (left, right):
-    (root / "parallel-qualification.json").write_text(json.dumps(report, indent=2) + "\n")
+(right / "parallel-qualification.json").write_text(json.dumps(report, indent=2) + "\n")
 print(json.dumps(report), flush=True)
