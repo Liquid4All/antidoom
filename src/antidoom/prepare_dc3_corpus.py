@@ -32,6 +32,7 @@ def rows(root: Path, language: str):
             c
             for c in (
                 column,
+                *(["conversations"] if language == "ja" else []),
                 "conversation_id",
                 "assistant_name",
                 "original_conversation_id",
@@ -76,22 +77,25 @@ class Families:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--english", type=Path, required=True)
-    ap.add_argument("--japanese", type=Path, required=True)
-    ap.add_argument("--outputs", type=Path, nargs=6, required=True)
+    ap.add_argument("--source", type=Path, required=True)
+    ap.add_argument("--language", choices=("en", "ja"), required=True)
+    ap.add_argument("--outputs", type=Path, nargs=3, required=True)
     args = ap.parse_args()
     families = Families()
-    sources = (("en", args.english), ("ja", args.japanese))
+    sources = ((args.language, args.source),)
     counts = Counter()
     for language, root in sources:
         for row, conv in rows(root, language):
-            identity = "id/" + str(row["conversation_id"])
+            identity = "2id/" + str(row["conversation_id"])
             families.find(identity)
             for name in ("original_conversation_id", "source_conversation_id", "parent_conversation_id"):
                 if row.get(name):
-                    families.union(identity, "id/" + str(row[name]))
+                    families.union(identity, "2id/" + str(row[name]))
+            english = row.get("conversations")
+            if english and (anchor := profile_key(english[0]["content"])):
+                families.union(identity, "0profile-en/" + anchor)
             if basic := profile_key(conv[0]["content"]):
-                families.union(identity, "profile/" + basic)
+                families.union(identity, "1profile-ja/" + basic if language == "ja" else "0profile-en/" + basic)
             else:
                 counts[language + "/profile_unparsed"] += 1
             counts[language + "/input"] += 1
@@ -116,7 +120,7 @@ def main():
     try:
         for language, root in sources:
             for row, conv in rows(root, language):
-                family = families.find("id/" + str(row["conversation_id"]))
+                family = families.find("2id/" + str(row["conversation_id"]))
                 digest = hashlib.sha256(("dc3-antidoom-split-v1/" + family).encode()).hexdigest()
                 bucket = int(digest[:8], 16) % 20
                 split = "selection" if bucket == 0 else "test" if bucket == 1 else "train"
@@ -159,7 +163,7 @@ def main():
         "sources": {language: str(root) for language, root in sources},
         "counts": dict(counts),
         "family_counts": {split: len(values) for split, values in membership.items()},
-        "split": "shared source IDs, explicit ancestors and identical basic profiles unioned across languages; hash90/5/5",
+        "split": "source/ancestor/profile components; shared English basic profile anchors translated Japanese; hash90/5/5",
         "source_family_disjoint": True,
     }
     for out in args.outputs:
