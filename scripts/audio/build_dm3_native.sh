@@ -30,11 +30,19 @@ docker run --rm --network=host --ipc=host \
   -v /home/shared_tw:/home/shared_tw --entrypoint bash "$IMAGE" -c '
   set -euo pipefail
   out=$1
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -qq update
+  apt-get -qq install -y --no-install-recommends software-properties-common
+  add-apt-repository -y ppa:ubuntu-toolchain-r/test
+  apt-get -qq update
+  apt-get -qq install -y --no-install-recommends gcc-13 g++-13
   pip install "cmake==3.31.6" "ninja==1.11.1.4"
-  gcc --version
+  gcc-13 --version
   cmake -S "$out/source" -B "$out/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DDEMO_WERROR=OFF -DGGML_HIP=ON \
-    -DAMDGPU_TARGETS=gfx942 -DGPU_TARGETS=gfx942 -DGGML_NATIVE=OFF
+    -DAMDGPU_TARGETS=gfx942 -DGPU_TARGETS=gfx942 -DGGML_NATIVE=OFF \
+    -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
+    -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
   cmake --build "$out/build" --target inference_probe denso-demo -j 16
   chown -R "$2:$3" "$out"
 ' bash "$OUT" "$(id -u)" "$(id -g)"
@@ -48,6 +56,7 @@ root = pathlib.Path(sys.argv[1])
 files = [root / "build/src/inference/inference_probe", root / "build/denso-demo"]
 report = dict(zip(("demo_commit", "llama_commit", "container"), sys.argv[2:]))
 report["backend"] = "HIP/gfx942"
+report["host_compiler"] = "GCC13; static libstdc++/libgcc as in qualified Orin build"
 report["inference_executed"] = False
 report["binaries"] = {
     str(f.relative_to(root)): hashlib.file_digest(f.open("rb"), "sha256").hexdigest()
