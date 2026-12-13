@@ -140,14 +140,25 @@ def main():
     assert set(exported) == set(original), (set(exported) - set(original), set(original) - set(exported))
     frozen = [k for k in original if not k.startswith("lfm.")]
     assert all(torch.equal(exported[k], original[k]) for k in frozen), "audio tensors changed"
-    del exported, original, model, roll, emb, proj
+    # PEFT's own merge is an independent reference for the serialized BF16 weights.
+    # Compare reload to those rounded weights; live LoRA arithmetic has another rounding path.
+    model.lfm = model.lfm.merge_and_unload()
+    expected_state = model.state_dict()
+    assert set(expected_state) == set(exported)
+    assert all(torch.equal(expected_state[key].cpu(), value) for key, value in exported.items()), (
+        "PEFT merge differs from snapshot"
+    )
+    with torch.no_grad():
+        rounded_reference = last_text_logits(model, emb, proj, True)
+    live_merge_error = (rounded_reference - adapted).abs().max().item()
+    del exported, original, expected_state, model, roll, emb, proj
     torch.cuda.empty_cache()
     loaded = LFM2AudioModel.from_pretrained(snapshot, device="cuda", dtype=torch.bfloat16).eval()
     with torch.no_grad():
         actual = last_text_logits(
             loaded, input_embeddings(loaded, rebuilt), loaded.lfm.embed_tokens.weight.float(), True
         )
-    torch.testing.assert_close(actual, adapted, atol=0.2, rtol=0.03)
+    torch.testing.assert_close(actual, rounded_reference, atol=1e-4, rtol=1e-5)
     report = {
         "model": str(args.model),
         "language": args.language,
@@ -160,7 +171,9 @@ def main():
         "gradients_finite": True,
         "snapshot_reload": True,
         "audio_tensors_equal": True,
-        "snapshot_max_logit_error": (actual - adapted).abs().max().item(),
+        "snapshot_max_logit_error": (actual - rounded_reference).abs().max().item(),
+        "live_adapter_to_bf16_merge_max_logit_error": live_merge_error,
+        "independent_peft_merge_tensors_equal": True,
         "protocol": protocol.to_dict(),
         "training_fixture_only": True,
     }
