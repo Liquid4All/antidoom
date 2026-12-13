@@ -29,3 +29,16 @@ description = "Epoch budget, without chosen_win early stopping."
 type = "int"
 default = 12000
 description = "Cap before preference balancing; read the kept count from train_summary.json."
+
+[dm3-antidoom-prepare-english-base]
+description = "Preserve every approved English HF weight and audio asset while removing the inherited template-only tool wrappers, matching the verified SFT and eval frame."
+command = ".venv/bin/python -m antidoom.prepare_smarthome_base --source '{{input_model_path}}' --output '{{output_model_path}}'"
+min_input_models = 1
+max_input_models = 1
+min_input_datasets = 0
+max_input_datasets = 0
+input_formats = ["hf"]
+output_formats = ["hf"]
+output_precision = "input"
+gpus = 0
+time = "01:00:00"

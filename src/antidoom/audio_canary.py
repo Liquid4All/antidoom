@@ -154,12 +154,21 @@ def main():
     model.lfm = model.lfm.merge_and_unload()
     expected_state = model.state_dict()
     assert set(expected_state) == set(exported)
-    assert all(
-        expected_state[key].shape == value.shape
-        and expected_state[key].dtype == value.dtype
-        and torch.equal(expected_state[key].cpu(), value)
-        for key, value in exported.items()
-    ), "PEFT merge differs from snapshot"
+    differences = []
+    for key, value in exported.items():
+        reference = expected_state[key].detach().cpu()
+        if reference.shape != value.shape or reference.dtype != value.dtype or not torch.equal(reference, value):
+            differences.append(
+                {
+                    "key": key,
+                    "expected_dtype": str(reference.dtype),
+                    "export_dtype": str(value.dtype),
+                    "max_abs": (reference.float() - value.float()).abs().max().item(),
+                    "changed_elements": int((reference != value).sum()),
+                }
+            )
+    (args.output / "merge-comparison.json").write_text(json.dumps({"differences": differences}, indent=2) + "\n")
+    assert not differences, f"PEFT merge differs from snapshot: {differences[:4]}"
     with torch.no_grad():
         rounded_reference = last_text_logits(model, emb, proj, True)
     live_drift = (rounded_reference - adapted).abs()
