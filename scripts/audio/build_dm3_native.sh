@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 # Build the qualified demo adapter in isolation; this CPU operation runs no inference.
 set -euo pipefail
-OUT=$1
+SOURCE=$1 OUT=$2
 DEMO=ffc643fe83e7d2cc35c49bec1ee39f2152fd2b4c
 LLAMA=cfd980c5354a873318984e8694b3e695da197742
 IMAGE=vllm/vllm-openai-rocm:v0.33.0-rocm72
 mkdir -p "$OUT"
+python3 - "$SOURCE" "$DEMO" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+source = pathlib.Path(sys.argv[1])
+identity = json.loads((source / "identity.json").read_text())
+assert identity["commit"] == sys.argv[2]
+with (source / "demo.bundle").open("rb") as stream:
+    assert hashlib.file_digest(stream, "sha256").hexdigest() == identity["bundle_sha256"]
+PY
 if [ ! -d "$OUT/source/.git" ]; then
-  git clone --no-checkout git@github.com:Liquid4All/denso-orin-demo.git "$OUT/source"
+  git clone --no-checkout "$SOURCE/demo.bundle" "$OUT/source"
 fi
 git -C "$OUT/source" checkout --detach "$DEMO"
 git -C "$OUT/source" submodule update --init --recursive
