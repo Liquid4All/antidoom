@@ -19,6 +19,14 @@ step8000 HF checkpoints and delivers merged BF16 HF checkpoints. Its loop measur
 rollouts; they do not measure a packaged Orin deployment. The GGUF steps below belong to the
 deployment workflow.
 
+Before FTPO, `dc3-antidoom-prepare-native-template` copies the approved weights and attaches the
+verified language-specific native template from `dittopilot/templates/` to both HF template fields.
+English supplies missing spoken-history markers; Japanese expects caller-supplied markers and has
+a distinct BOS rule. Keep the supplied system text and leave the Japanese tools/catalog branch
+inactive. Preparation verifies every other asset byte-for-byte and records its hashes. Mining's
+explicit ChatState framing bypasses the stale source HF template, so weights-identical preparation
+does not require re-mining.
+
 1. Split the native text corpora by connected source/profile families before generating synthetic
    pools. Link Japanese translations to their English anchors. Generate separate training,
    selection and final-test pools, then audit source IDs and request text for overlap.
@@ -37,21 +45,31 @@ deployment workflow.
 5. Run `dc3-antidoom-rollout` or its two-node variant at text temperature0.1 for mining. Three
    independent workers share each GPU. Use temperature0 for held-out comparisons. The checkpoint
    supplies the cadence: English6/12 with two normally generated lead frames retained in history;
-   Japanese6/9 without lead frames. Both use plain JSON tool-role results and at most eight tool
-   rounds. Audio sampling is0.8/top-k4; only codebook0 can sample audio EOS.
+   Japanese6/9 without lead frames. Both use plain JSON tool-role results. The HF surrogate permits
+   eight tool-result rounds and a ninth decision; native DC3 stops immediately after result eight.
+   Audio sampling is0.8/top-k4; only codebook0 can sample audio EOS.
 6. If complementary mining is needed, `dc3-antidoom-collect-pairs` combines the two completed phases.
    It requires matching weights, protocol, config and sampling, training-only rows, disjoint
-   preference keys, and a matching committed generation for every pair. Inspect actual repeated
-   text and rejected/chosen tokens before training.
+   preference keys, and a matching committed generation for every pair. It excludes preferences
+   whose context reaches eight tool-result passes in any single turn, including earlier turns,
+   and records every excluded key plus raw/retained counts. Inspect actual repeated text and
+   rejected/chosen tokens before training. Size any REST top-up from the completed first-pass yield;
+   `dc3-antidoom-select-rest-budget` retains complete three-condition conversations across all strata.
 7. Run `dc3-antidoom-ftpo` with frequent `save_every` checkpoints. This operation disables the
    chosen-win early stop and trains the configured epoch budget. Intermediate saves merge LoRA
-   into a separate CPU state without mutating the active adapter. All saves retain the source
-   processor assets and interleave policy; the encoder and audio heads remain frozen.
+   into a separate CPU state without mutating the active adapter. Periodic and final saves use the
+   same FP32-delta/BF16-rounding calculation. Compare the final tensors with the last periodic save.
+   All saves retain the prepared processor assets and interleave policy; the encoder and audio
+   heads remain frozen. BF16 describes the main model; native external codec assets retain F32.
 8. Select checkpoints on the frozen selection pool. Compare loops, failures, tool/speech budget
    exhaustion, missing speech and framing-stripped empty speech; a silent model is not a successful
-   loop fix. Run the selected model through its existing language-specific DC3 main eval and
+   loop fix. Count every case reaching result eight as a native-budget failure even if the HF
+   surrogate continues successfully. Report those counts separately from HF loop rates. Exclude the
+   union of either arm's boundary keys from the paired below-boundary comparison. Run the selected model
+   through its existing language-specific DC3 main eval and
    investigate regressions. Keep final-test quality results unread until the candidates are fixed,
-   then compare against the cached base controls on the identical final-test inputs.
+   then run fresh base and selected-candidate arms with identical code, protocol and worker layout
+   on the frozen final-test inputs. Full-rollout bitwise determinism is not established.
 
 Every operation runs through `dittopilot` inside an `lcctl` job with model/dataset lineage. Derive
 resources with validation, retain the exact pinned commands, and count actual allocations across
