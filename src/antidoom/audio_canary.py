@@ -130,6 +130,21 @@ def main():
     opt.step()
     with torch.no_grad():
         adapted = last_text_logits(model, emb, proj, True)
+    independent_weights = {}
+    with torch.no_grad():
+        for name, module in model.named_modules():
+            if not hasattr(module, "lora_A"):
+                continue
+            delta = None
+            for adapter in module.active_adapters:
+                product = module.lora_B[adapter].weight.float() @ module.lora_A[adapter].weight.float()
+                if module.fan_in_fan_out:
+                    product = product.T
+                product = product * module.scaling[adapter]
+                delta = product if delta is None else delta + product
+            key = name.replace("lfm.base_model.model.", "lfm.", 1) + ".weight"
+            base = module.get_base_layer().weight
+            independent_weights[key] = (base.float() + delta).to(base.dtype).cpu()
     snapshot = args.output / "snapshot"
     before_snapshot = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
     save_snapshot(model, args.model, snapshot)
@@ -149,26 +164,31 @@ def main():
     assert set(exported) == set(original), (set(exported) - set(original), set(original) - set(exported))
     frozen = [k for k in original if not k.startswith("lfm.")]
     assert all(torch.equal(exported[k], original[k]) for k in frozen), "audio tensors changed"
-    # PEFT's own merge is an independent reference for the serialized BF16 weights.
-    # Compare reload to those rounded weights; live LoRA arithmetic has another rounding path.
+    # Preserve PEFT's in-place merge as a diagnostic; its arithmetic may round differently.
     model.lfm = model.lfm.merge_and_unload()
     expected_state = model.state_dict()
     assert set(expected_state) == set(exported)
-    differences = []
+    peft_differences = []
     for key, value in exported.items():
-        reference = expected_state[key].detach().cpu()
-        if reference.shape != value.shape or reference.dtype != value.dtype or not torch.equal(reference, value):
-            differences.append(
+        peft_reference = expected_state[key].detach().cpu()
+        if not torch.equal(peft_reference, value):
+            peft_differences.append(
                 {
                     "key": key,
-                    "expected_dtype": str(reference.dtype),
-                    "export_dtype": str(value.dtype),
-                    "max_abs": (reference.float() - value.float()).abs().max().item(),
-                    "changed_elements": int((reference != value).sum()),
+                    "max_abs": (peft_reference.float() - value.float()).abs().max().item(),
+                    "changed_elements": int((peft_reference != value).sum()),
                 }
             )
-    (args.output / "merge-comparison.json").write_text(json.dumps({"differences": differences}, indent=2) + "\n")
-    assert not differences, f"PEFT merge differs from snapshot: {differences[:4]}"
+        reference = independent_weights.get(key, original[key])
+        assert reference.shape == value.shape and reference.dtype == value.dtype, key
+        assert torch.equal(reference, value), f"independent FP32-add/BF16 materialization differs: {key}"
+    (args.output / "merge-comparison.json").write_text(
+        json.dumps({"peft_unsafe_differences": peft_differences, "independent_materialization_exact": True}, indent=2)
+        + "\n"
+    )
+    with torch.no_grad():
+        for key, weight in independent_weights.items():
+            expected_state[key].copy_(weight)
     with torch.no_grad():
         rounded_reference = last_text_logits(model, emb, proj, True)
     live_drift = (rounded_reference - adapted).abs()
@@ -177,7 +197,7 @@ def main():
     live_merge_percentiles = torch.quantile(
         live_drift.float(), torch.tensor([0.5, 0.95, 0.99], device=live_drift.device)
     ).tolist()
-    del exported, original, expected_state, model, roll, emb, proj
+    del exported, original, expected_state, independent_weights, model, roll, emb, proj
     torch.cuda.empty_cache()
     loaded = LFM2AudioModel.from_pretrained(snapshot, device="cuda", dtype=torch.bfloat16).eval()
     with torch.no_grad():
@@ -199,7 +219,8 @@ def main():
         "audio_tensors_equal": True,
         "snapshot_max_logit_error": (actual - rounded_reference).abs().max().item(),
         "live_adapter_to_bf16_merge_max_logit_error": live_merge_error,
-        "independent_peft_merge_tensors_equal": True,
+        "independent_materialization_tensors_equal": True,
+        "peft_unsafe_merge_difference_tensors": len(peft_differences),
         "snapshot_nonmutating_state_equal": True,
         "copied_assets_equal": True,
         "live_adapter_to_bf16_merge_rmse": live_merge_rmse,
