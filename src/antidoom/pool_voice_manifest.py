@@ -9,6 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from antidoom.audio_protocol import file_sha256
+from antidoom.english_tts_parts import split_text
 
 
 def main():
@@ -73,13 +74,27 @@ def main():
             for index, text in enumerate(row["user_turns"]):
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError(f"empty USER turn: {cid}/{index}")
-                identity = hashlib.sha256(f"{args.language}/{cid}/{index}/{text}".encode()).hexdigest()
-                item = {"conversation_id": cid, "turn_index": index, "part_index": 0, "role": "user", "text": text}
-                if args.language == "en":
-                    item.update(chunk_id=identity, voice=voice)
-                else:
-                    item.update(id=identity, voice_id=voice, keep_audio=True)
-                manifest.append(item)
+                parts = split_text(text) if args.language == "en" else [text]
+                assert "".join(parts) == text
+                for part_index, target in enumerate(parts):
+                    spoken = target.strip() if args.language == "en" else target
+                    if not spoken:
+                        raise ValueError(f"empty USER synthesis chunk: {cid}/{index}/{part_index}")
+                    identity = hashlib.sha256(
+                        f"{args.language}/{cid}/{index}/{part_index}/{target}".encode()
+                    ).hexdigest()
+                    item = {
+                        "conversation_id": cid,
+                        "turn_index": index,
+                        "part_index": part_index,
+                        "role": "user",
+                        "text": spoken,
+                    }
+                    if args.language == "en":
+                        item.update(chunk_id=identity, voice=voice, target_text=target)
+                    else:
+                        item.update(id=identity, voice_id=voice, keep_audio=True)
+                    manifest.append(item)
     output = args.output / "manifest.parquet"
     if args.language == "ja":
         pq.write_table(pa.Table.from_pylist(manifest), output)
@@ -102,7 +117,11 @@ def main():
         "language": args.language,
         "split": args.split,
         "conversations": len(contexts),
-        "user_turns": len(manifest),
+        "user_turns": sum(len(row["user_turns"]) for row in contexts),
+        "synthesis_chunks": len(manifest),
+        "english_chunk_policy": "dc3-plain-v1:488utf8bytes/320chars;lossless boundaries;direct PCM join"
+        if args.language == "en"
+        else None,
         "voice_count": len(users),
         "source_pool": str(args.pool),
         "source_bank": str(args.bank),

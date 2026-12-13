@@ -10,6 +10,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from antidoom.english_tts_parts import join_wavs
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -49,7 +51,16 @@ def main():
             clips[key] = (path, index)
     if set(clips) != set(expected):
         raise ValueError(f"TTS coverage {len(clips)}/{len(expected)}; missing {list(set(expected) - set(clips))[:10]}")
-    by_turn = {(row["conversation_id"], row["turn_index"]): key for key, row in expected.items()}
+    by_turn = {}
+    for key, row in expected.items():
+        by_turn.setdefault((row["conversation_id"], row["turn_index"]), []).append((row["part_index"], key))
+    for pool in pools:
+        for index, text in enumerate(pool["user_turns"]):
+            parts = sorted(by_turn[pool["conv_id"], index])
+            if [i for i, _ in parts] != list(range(len(parts))):
+                raise ValueError("missing/duplicate USER synthesis part")
+            if "".join(expected[key].get("target_text", expected[key]["text"]) for _, key in parts) != text:
+                raise ValueError("USER synthesis parts do not reconstruct the original text")
     cache = OrderedDict()
 
     def get_audio(key):
@@ -60,6 +71,10 @@ def main():
                 cache.popitem(last=False)
         cache.move_to_end(path)
         return cache[path][index]
+
+    def turn_audio(cid, index):
+        parts = [get_audio(key) for _, key in sorted(by_turn[cid, index])]
+        return join_wavs(parts) if args.language == "en" else parts[0]
 
     args.output.mkdir(parents=True, exist_ok=False)
     content = pa.struct([("modality", pa.string()), ("text", pa.string()), ("audio", pa.binary())])
@@ -78,7 +93,7 @@ def main():
                         {
                             "role": "user",
                             "content": [
-                                {"modality": "audio", "text": text, "audio": get_audio(by_turn[pool["conv_id"], index])}
+                                {"modality": "audio", "text": text, "audio": turn_audio(pool["conv_id"], index)}
                             ],
                         }
                     )
@@ -87,7 +102,8 @@ def main():
     (args.output / "bench_text.jsonl").write_text((args.prepared / "pool.jsonl").read_text())
     report = {
         "conversations": len(pools),
-        "user_turns": len(expected),
+        "user_turns": sum(len(row["user_turns"]) for row in pools),
+        "synthesis_chunks": len(expected),
         "covered": len(clips),
         "id_mismatches": 0,
         "text_mismatches": 0,
