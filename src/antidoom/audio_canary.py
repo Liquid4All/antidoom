@@ -1,0 +1,163 @@
+"""Qualify the selected model's framing, context replay and LoRA export on a GPU."""
+
+import argparse
+import json
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import soundfile as sf
+import torch
+from peft import LoraConfig, get_peft_model
+from safetensors.torch import load_file
+
+from antidoom.audio_ftpo_train import ContextBuilder, input_embeddings, last_text_logits, save_snapshot
+from antidoom.audio_mine import Rollout, Segment
+from antidoom.audio_protocol import AudioProtocol
+from antidoom.config import load_config
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", type=Path, required=True)
+    ap.add_argument("--source", type=Path, required=True)
+    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--language", choices=("en", "ja"), required=True)
+    args = ap.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    from liquid_audio import ChatState, LFM2AudioModel, LFM2AudioProcessor
+
+    torch.manual_seed(3407)
+    model = LFM2AudioModel.from_pretrained(args.model, device="cuda", dtype=torch.bfloat16).eval()
+    proc = LFM2AudioProcessor.from_pretrained(args.model, device="cuda").eval()
+    expected_audio = 12 if args.language == "en" else 9
+    assert model.codebooks == 8
+    assert model.conf.interleaved_n_text == 6 and model.conf.interleaved_n_audio == expected_audio
+    policy = json.loads((args.model / "interleave_policy.json").read_text())
+    protocol = AudioProtocol()
+    source_file = None
+    clip = None
+    for path in sorted(args.source.rglob("*.parquet")):
+        if "audio_chat" not in pq.read_schema(path).names:
+            continue
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=8, columns=["audio_chat"]):
+            for row in batch.to_pylist():
+                for turn in row["audio_chat"] or []:
+                    if turn["role"] != "user":
+                        continue
+                    for content in turn["content"]:
+                        if content.get("audio"):
+                            clip, source_file = content["audio"], str(path)
+                            break
+                    if clip:
+                        break
+                if clip:
+                    break
+            if clip:
+                break
+        if clip:
+            break
+    if clip is None:
+        raise ValueError("no real USER audio found in source")
+    wav_path = args.output / "user.wav"
+    wav_path.write_bytes(clip)
+    wav, sr = sf.read(wav_path, dtype="float32", always_2d=True)
+    system = (
+        "You are Claire, a personal in-car assistant."
+        if args.language == "en"
+        else "あなたはクレアです。パーソナル車載アシスタントです。"
+    )
+    chat = ChatState(proc)
+    chat.new_turn("system")
+    chat.add_text(system)
+    chat.end_turn()
+    chat.new_turn("user")
+    chat.add_audio(torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
+    chat.end_turn()
+    chat.new_turn("assistant")
+    decision = "<|tool_call_start|>[get_temperature()]<|tool_call_end|>"
+    chat.add_text(decision)
+    chat.end_turn()
+    payload = '[{"current_temperature": 20, "target_temperature": 22}]'
+    chat.new_turn("tool")
+    chat.add_text(payload)
+    chat.end_turn()
+    chat.new_turn("assistant")
+    prefix_ids = proc.text.encode("<|mixed_start|>", add_special_tokens=False)
+    prefix = Segment([("T", tid) for tid in prefix_ids])
+    gen = load_config(Path("configs/audio_amd.yaml")).generation
+    roll = Rollout(model, proc, gen, 256, protocol)
+    roll._append(chat, prefix)
+    pair = {
+        "system": system,
+        "protocol": protocol.to_dict(),
+        "prefix": prefix.to_json(),
+        "context_turns": [
+            {
+                "wav": str(wav_path),
+                "passes": [
+                    {"kind": "decision", "seg": proc.text.encode(decision, add_special_tokens=False)},
+                    {"kind": "tool", "text": payload},
+                ],
+            }
+        ],
+    }
+    rebuilt = ContextBuilder(model, proc).build(pair)
+    for key in ("text", "audio_in", "audio_in_lens", "audio_out", "modality_flag"):
+        assert torch.equal(getattr(chat, key), getattr(rebuilt, key)), key
+    ids = chat.text[0].tolist()
+    assert ids.count(1) == 1
+    rendered = proc.text.decode(ids)
+    assert "<|tool_response_start|>" not in rendered
+    model.requires_grad_(False)
+    model.lfm = get_peft_model(model.lfm, LoraConfig(r=8, lora_alpha=8, target_modules=["q_proj"], bias="none"))
+    emb = input_embeddings(model, rebuilt)
+    proj = model.lfm.embed_tokens.weight.detach().float()
+    loss = last_text_logits(model, emb, proj, True).square().mean()
+    assert torch.isfinite(loss)
+    loss.backward()
+    params = [p for p in model.parameters() if p.requires_grad]
+    assert params and all(p.grad is not None and torch.isfinite(p.grad).all() for p in params)
+    opt = torch.optim.AdamW(params, lr=1e-5)
+    opt.step()
+    with torch.no_grad():
+        adapted = last_text_logits(model, emb, proj, True)
+    snapshot = args.output / "snapshot"
+    save_snapshot(model, args.model, snapshot)
+    with torch.no_grad():
+        after_save = last_text_logits(model, emb, proj, True)
+    assert torch.equal(adapted, after_save), "snapshot mutated training state"
+    exported = load_file(str(snapshot / "model.safetensors"), device="cpu")
+    original = load_file(str(args.model / "model.safetensors"), device="cpu")
+    assert set(exported) == set(original), (set(exported) - set(original), set(original) - set(exported))
+    frozen = [k for k in original if not k.startswith("lfm.")]
+    assert all(torch.equal(exported[k], original[k]) for k in frozen), "audio tensors changed"
+    del exported, original, model, roll, emb, proj
+    torch.cuda.empty_cache()
+    loaded = LFM2AudioModel.from_pretrained(snapshot, device="cuda", dtype=torch.bfloat16).eval()
+    with torch.no_grad():
+        actual = last_text_logits(
+            loaded, input_embeddings(loaded, rebuilt), loaded.lfm.embed_tokens.weight.float(), True
+        )
+    torch.testing.assert_close(actual, adapted, atol=0.2, rtol=0.03)
+    report = {
+        "model": str(args.model),
+        "language": args.language,
+        "source_file": source_file,
+        "cadence": [6, expected_audio],
+        "policy": policy,
+        "bos_once": True,
+        "plain_tools": True,
+        "replay_exact": True,
+        "gradients_finite": True,
+        "snapshot_reload": True,
+        "audio_tensors_equal": True,
+        "snapshot_max_logit_error": (actual - adapted).abs().max().item(),
+        "protocol": protocol.to_dict(),
+        "training_fixture_only": True,
+    }
+    (args.output / "qualification.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    main()

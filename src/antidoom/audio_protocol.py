@@ -1,0 +1,48 @@
+"""Versioned rollout settings shared by mining and preference replay."""
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class AudioProtocol:
+    tool_format: str = "plain"
+    max_tool_rounds: int = 8
+    audio_temperature: float = 0.8
+    audio_top_k: int = 4
+    seed: int = 3407
+    version: int = 1
+
+    def __post_init__(self):
+        if self.tool_format not in {"plain", "wrapped"}:
+            raise ValueError("tool_format must be plain or wrapped")
+        if self.max_tool_rounds < 1 or self.audio_temperature <= 0 or self.audio_top_k < 1:
+            raise ValueError("invalid audio rollout settings")
+
+    def tool_text(self, payload: str) -> str:
+        if self.tool_format == "wrapped":
+            return f"<|tool_response_start|>{payload}<|tool_response_end|>"
+        return payload
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def bind_run(path: Path, identity: dict) -> str:
+    """Refuse resume after any declared input or protocol change."""
+    encoded = json.dumps(identity, sort_keys=True, ensure_ascii=False, indent=2)
+    if path.exists() and json.loads(path.read_text()) != identity:
+        raise ValueError(f"run identity differs: {path}; use a fresh output directory")
+    if not path.exists():
+        path.write_text(encoded + "\n")
+    return hashlib.sha256(encoded.encode()).hexdigest()

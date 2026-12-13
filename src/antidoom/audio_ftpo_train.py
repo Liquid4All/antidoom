@@ -36,6 +36,7 @@ from peft import LoraConfig, get_peft_model
 from safetensors.torch import save_file
 from torch import nn
 
+from antidoom.audio_protocol import AudioProtocol
 from antidoom.config import TrainConfig, load_config
 from antidoom.ftpo_data import DEFAULT_STOP_WORDS, _regularise_chosen_examples, normalise_chosen_key, sample_rows
 
@@ -62,25 +63,37 @@ def select_examples(rows: list[dict[str, Any]], cfg: TrainConfig) -> tuple[list[
     for r in rows:
         # ftpo_data balances sources on this label.
         r["source_dataset"] = f"{r.get('group')}/{r.get('condition')}"
-    rows = sample_rows(rows, max_train_examples=cfg.max_train_examples,
-                       rejected_strength=cfg.rejected_regularisation_strength,
-                       min_chosen_tokens=cfg.min_chosen_tokens, seed=cfg.seed,
-                       source_balance_mode=cfg.source_balance_mode)
+    rows = sample_rows(
+        rows,
+        max_train_examples=cfg.max_train_examples,
+        rejected_strength=cfg.rejected_regularisation_strength,
+        min_chosen_tokens=cfg.min_chosen_tokens,
+        seed=cfg.seed,
+        source_balance_mode=cfg.source_balance_mode,
+    )
     counts["after_sampling"] = len(rows)
     candidates = []
     for i, r in enumerate(rows):
         if cfg.filter_rejected_stop_words and r["rejected_decoded"].strip().lower() in DEFAULT_STOP_WORDS:
             counts["rejected_stop_word"] += 1
             continue
-        pairs = [(tid, s) for tid, s in zip(r["multi_chosen_id"], r["multi_chosen_decoded"], strict=True)
-                 if tid != r["rejected_id"] and tid is not None and tid >= 0]
+        pairs = [
+            (tid, s)
+            for tid, s in zip(r["multi_chosen_id"], r["multi_chosen_decoded"], strict=True)
+            if tid != r["rejected_id"] and tid is not None and tid >= 0
+        ]
         if not pairs:
             counts["no_chosen_after_rejected_removed"] += 1
             continue
         # prompt_ids carries the row index through ftpo_data's chosen regularisation.
-        candidates.append({"prompt_ids": [i], "chosen_ids": [t for t, _ in pairs],
-                           "chosen_keys": [normalise_chosen_key(s) for _, s in pairs],
-                           "rejected_token_id": r["rejected_id"]})
+        candidates.append(
+            {
+                "prompt_ids": [i],
+                "chosen_ids": [t for t, _ in pairs],
+                "chosen_keys": [normalise_chosen_key(s) for _, s in pairs],
+                "rejected_token_id": r["rejected_id"],
+            }
+        )
     if cfg.chosen_regularisation_strength > 0:
         kept = _regularise_chosen_examples(candidates, cfg.chosen_regularisation_strength, counts)
     else:
@@ -104,13 +117,20 @@ class ContextBuilder:
         audio = [v["a"] for v in seg if isinstance(v, dict)]
         chat.append(
             text=torch.tensor([text], dtype=chat.text.dtype, device=dev).reshape(1, -1),
-            audio_out=(torch.tensor(audio, dtype=chat.audio_out.dtype, device=dev).T if audio
-                       else chat.audio_out.new_empty((self.model.codebooks, 0))),
+            audio_out=(
+                torch.tensor(audio, dtype=chat.audio_out.dtype, device=dev).T
+                if audio
+                else chat.audio_out.new_empty((self.model.codebooks, 0))
+            ),
             modality_flag=torch.tensor(
-                [self.M.AUDIO_OUT if isinstance(v, dict) else self.M.TEXT for v in seg], device=dev),
+                [self.M.AUDIO_OUT if isinstance(v, dict) else self.M.TEXT for v in seg], device=dev
+            ),
         )
 
     def build(self, row: dict[str, Any]):
+        if "protocol" not in row:
+            raise ValueError("preference pair has no rollout protocol; re-mine with the qualified miner")
+        protocol = AudioProtocol(**row["protocol"])
         chat = self.ChatState(self.proc)
         if row["system"]:
             chat.new_turn("system")
@@ -128,7 +148,7 @@ class ContextBuilder:
             for p in turn["passes"]:
                 if p["kind"] == "tool":
                     chat.new_turn("tool")
-                    chat.add_text(TOOL_RESULT_TEXT)
+                    chat.add_text(protocol.tool_text(p["text"]))
                     chat.end_turn()
                     continue
                 chat.new_turn("assistant")
@@ -141,8 +161,13 @@ class ContextBuilder:
 
 def input_embeddings(model, chat) -> torch.Tensor:
     with torch.no_grad():
-        return model._prefill(text=chat.text, audio_in=chat.audio_in, audio_in_lens=chat.audio_in_lens,
-                              audio_out=chat.audio_out, modality_flag=chat.modality_flag)
+        return model._prefill(
+            text=chat.text,
+            audio_in=chat.audio_in,
+            audio_in_lens=chat.audio_in_lens,
+            audio_out=chat.audio_out,
+            modality_flag=chat.modality_flag,
+        )
 
 
 def last_text_logits(model, in_emb: torch.Tensor, proj: torch.Tensor, bf16: bool) -> torch.Tensor:
@@ -157,8 +182,9 @@ def last_text_logits(model, in_emb: torch.Tensor, proj: torch.Tensor, bf16: bool
 METRICS = ("loss", "pref_loss", "mse_elem", "mse_tgt_tokenwise", "chosen_win", "margin_win", "mean_delta")
 
 
-def ftpo_group_loss(items: list[tuple[torch.Tensor, torch.Tensor, list[int], int]],
-                    cfg: TrainConfig) -> tuple[torch.Tensor, torch.Tensor]:
+def ftpo_group_loss(
+    items: list[tuple[torch.Tensor, torch.Tensor, list[int], int]], cfg: TrainConfig
+) -> tuple[torch.Tensor, torch.Tensor]:
     """FTPOTrainer.compute_loss over one batch of (logits, ref_logits, chosen_ids, rejected_id):
     preference loss averaged per row, MSE terms pooled over the batch's masked entries.
 
@@ -192,22 +218,31 @@ def ftpo_group_loss(items: list[tuple[torch.Tensor, torch.Tensor, list[int], int
     mse_tgt = tgt_sum / max(tgt_n, 1)
     loss = pref + cfg.lambda_mse * mse_elem + cfg.lambda_mse_target * mse_tgt
     n_chosen = sum(len(c) for _, _, c, _ in items)
-    stats = torch.stack([
-        loss.detach(), torch.ones((), device=dev),
-        pref.detach(), torch.ones((), device=dev),
-        mse_elem.detach(), torch.ones((), device=dev),
-        mse_tgt.detach(), torch.ones((), device=dev),
-        torch.stack(wins).sum(), torch.full((), float(len(items)), device=dev),
-        torch.stack(margins).sum(), torch.full((), float(n_chosen), device=dev),
-        torch.stack(deltas).sum(), torch.full((), float(n_chosen), device=dev),
-    ])
+    stats = torch.stack(
+        [
+            loss.detach(),
+            torch.ones((), device=dev),
+            pref.detach(),
+            torch.ones((), device=dev),
+            mse_elem.detach(),
+            torch.ones((), device=dev),
+            mse_tgt.detach(),
+            torch.ones((), device=dev),
+            torch.stack(wins).sum(),
+            torch.full((), float(len(items)), device=dev),
+            torch.stack(margins).sum(),
+            torch.full((), float(n_chosen), device=dev),
+            torch.stack(deltas).sum(),
+            torch.full((), float(n_chosen), device=dev),
+        ]
+    )
     return loss, stats
 
 
 def save_merged(model, src: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     for p in src.iterdir():
-        if p.name == "model.safetensors":
+        if p.name == "model.safetensors" or p.name.startswith("model-") or p.name == "model.safetensors.index.json":
             continue
         dst = out / p.name
         if p.is_dir():
@@ -216,13 +251,28 @@ def save_merged(model, src: Path, out: Path) -> None:
             shutil.copy2(p, dst)
     # The source checkpoint stores tied weights (depth_embeddings.*.to_logits) under every name, and
     # the GGUF converter reads them by name, so shared tensors are written out as copies.
-    seen: set[int] = set()
     state = {}
+    deltas = {}
+    for name, module in model.named_modules():
+        if hasattr(module, "get_delta_weight"):
+            delta = sum(module.get_delta_weight(adapter).float() for adapter in module.active_adapters)
+            deltas[name + ".base_layer.weight"] = delta
     for name, t in model.state_dict().items():
-        t = t.detach()
-        state[name] = t.clone().contiguous() if t.data_ptr() in seen else t.contiguous()
-        seen.add(t.data_ptr())
+        if ".lora_" in name:
+            continue
+        value = t.detach()
+        if name in deltas:
+            value = (value.float() + deltas[name]).to(value.dtype)
+        key = name.replace("lfm.base_model.model.", "lfm.", 1).replace(".base_layer.", ".")
+        state[key] = value.cpu().clone().contiguous()
     save_file(state, str(out / "model.safetensors"), metadata={"format": "pt"})
+
+
+def save_snapshot(model, src: Path, out: Path) -> None:
+    """Materialize a merged BF16 state without changing the training adapter."""
+    tmp = out.with_name(out.name + ".tmp")
+    save_merged(model, src, tmp)
+    tmp.rename(out)
 
 
 def main() -> None:
@@ -234,6 +284,11 @@ def main() -> None:
     ap.add_argument("--output-dir", type=Path, required=True)
     ap.add_argument("--max-train-examples", type=int)
     ap.add_argument("--num-epochs", type=float)
+    ap.add_argument("--save-every", type=int, default=50)
+    ap.add_argument("--step-checkpoints-dir", type=Path)
+    ap.add_argument("--merged-output-dir", type=Path)
+    ap.add_argument("--max-steps", type=int)
+    ap.add_argument("--no-early-stopping", action="store_true")
     args = ap.parse_args()
 
     cfg = load_config(args.config).train
@@ -241,6 +296,10 @@ def main() -> None:
         cfg.max_train_examples = args.max_train_examples
     if args.num_epochs is not None:
         cfg.num_epochs = args.num_epochs
+    if args.no_early_stopping:
+        cfg.early_stopping_chosen_win = None
+    if args.save_every < 1:
+        raise ValueError("save-every must be positive")
     if cfg.optim not in ("adamw_torch", "adamw_torch_fused"):
         raise ValueError(f"optim={cfg.optim!r} is not supported here; use adamw_torch")
     if cfg.load_in_4bit:
@@ -271,9 +330,16 @@ def main() -> None:
     proc = LFM2AudioProcessor.from_pretrained(args.model, device=dev).eval()
     model.requires_grad_(False)
     model.eval()
-    model.lfm = get_peft_model(model.lfm, LoraConfig(
-        r=cfg.lora_r, lora_alpha=cfg.lora_alpha, lora_dropout=cfg.lora_dropout,
-        target_modules=list(cfg.target_modules), bias="none"))
+    model.lfm = get_peft_model(
+        model.lfm,
+        LoraConfig(
+            r=cfg.lora_r,
+            lora_alpha=cfg.lora_alpha,
+            lora_dropout=cfg.lora_dropout,
+            target_modules=list(cfg.target_modules),
+            bias="none",
+        ),
+    )
     if cfg.freeze_early_layers:
         freeze_lora_to_last_k_layers(model.lfm, k=cfg.n_layers_unfrozen, target_modules=tuple(cfg.target_modules))
     params = [p for p in model.parameters() if p.requires_grad]
@@ -296,14 +362,19 @@ def main() -> None:
         random.shuffle(epoch)
         order.extend(epoch)
     order = order[:total]
-    batches = [order[i:i + cfg.batch_size] for i in range(0, total, cfg.batch_size)]
+    batches = [order[i : i + cfg.batch_size] for i in range(0, total, cfg.batch_size)]
     gas = cfg.gradient_accumulation_steps
     if gas % world:
         raise ValueError(f"gradient_accumulation_steps={gas} must be divisible by the {world} ranks")
     per_step = gas  # loss groups per optimizer step, across all ranks
     n_steps = math.ceil(len(batches) / per_step)
-    opt = torch.optim.AdamW(params, lr=cfg.learning_rate, weight_decay=cfg.weight_decay,
-                            fused=cfg.optim == "adamw_torch_fused")
+    if args.max_steps is not None:
+        if args.max_steps < 1:
+            raise ValueError("max-steps must be positive")
+        n_steps = min(n_steps, args.max_steps)
+    opt = torch.optim.AdamW(
+        params, lr=cfg.learning_rate, weight_decay=cfg.weight_decay, fused=cfg.optim == "adamw_torch_fused"
+    )
     sched = get_linear_schedule_with_warmup(opt, math.ceil(n_steps * cfg.warmup_ratio), n_steps)
 
     log_f = None
@@ -373,15 +444,29 @@ def main() -> None:
         sched.step()
         opt.zero_grad(set_to_none=True)
 
+        if args.step_checkpoints_dir and (step % args.save_every == 0 or step == n_steps):
+            if is_main:
+                args.step_checkpoints_dir.mkdir(parents=True, exist_ok=True)
+                save_snapshot(model, args.model, args.step_checkpoints_dir / f"step_{step}")
+            if world > 1:
+                dist.barrier()
+
         if step % LOG_EVERY and step != n_steps:
             continue
         if world > 1:
             dist.all_reduce(window)
         w = window.tolist()
         window.zero_()
-        rec = {"step": step, "of": n_steps, "updates": updates, "lr": sched.get_last_lr()[0],
-               "elapsed_s": round(time.perf_counter() - t0), "overlength": int(w[-2]), "oom_steps": int(w[-1]),
-               **{name: w[2 * i] / w[2 * i + 1] for i, name in enumerate(METRICS) if w[2 * i + 1]}}
+        rec = {
+            "step": step,
+            "of": n_steps,
+            "updates": updates,
+            "lr": sched.get_last_lr()[0],
+            "elapsed_s": round(time.perf_counter() - t0),
+            "overlength": int(w[-2]),
+            "oom_steps": int(w[-1]),
+            **{name: w[2 * i] / w[2 * i + 1] for i, name in enumerate(METRICS) if w[2 * i + 1]},
+        }
         if is_main:
             log_f.write(json.dumps(rec) + "\n")
             log_f.flush()
@@ -396,11 +481,23 @@ def main() -> None:
         model.lfm.save_pretrained(args.output_dir / "adapter")
         if cfg.merge_lora:
             model.lfm = model.lfm.merge_and_unload()
-            save_merged(model, args.model, args.output_dir / "merged")
-        (args.output_dir / "train_summary.json").write_text(json.dumps(
-            {"examples": dict(counts), "steps_attempted": step, "updates": updates, "empty_steps": empty_steps,
-             "planned_steps": n_steps, "early_stopped": stopped,
-             "world_size": world, "base_model": str(args.model), "pairs": [str(p) for p in args.pairs]}, indent=2))
+            save_merged(model, args.model, args.merged_output_dir or args.output_dir / "merged")
+        (args.output_dir / "train_summary.json").write_text(
+            json.dumps(
+                {
+                    "examples": dict(counts),
+                    "steps_attempted": step,
+                    "updates": updates,
+                    "empty_steps": empty_steps,
+                    "planned_steps": n_steps,
+                    "early_stopped": stopped,
+                    "world_size": world,
+                    "base_model": str(args.model),
+                    "pairs": [str(p) for p in args.pairs],
+                },
+                indent=2,
+            )
+        )
     if world > 1:
         dist.barrier()
         dist.destroy_process_group()
