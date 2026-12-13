@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
-MODEL=$1 DATA=$2 OUT=$3 TEMP=$4 PROCS=$5 MAX_STEPS=$6
+MODEL=$1 DATA=$2 OUT=$3 TEXT_TEMP=$4 PROCS=$5 MAX_STEPS=$6
 NODES=${SLURM_JOB_NUM_NODES:-1}
 if [ "$NODES" -gt 1 ] && [ "${7:-}" != worker ]; then
   srun --nodes="$NODES" --ntasks="$NODES" --ntasks-per-node=1 --kill-on-bad-exit=1 bash "$0" "$@" worker
@@ -24,7 +24,7 @@ rocm_docker "$G" "
     for p in \$(seq 1 '$PROCS'); do
       OMP_NUM_THREADS=2 HIP_VISIBLE_DEVICES=\$g python -u -m antidoom.audio_mine -c '$CONFIG' \
         --model '$MODEL' --input-jsonl '$DATA/wav/manifest.jsonl' --output-dir '$OUT' \
-        --temp '$TEMP' --max-steps '$MAX_STEPS' --shard \$i --num-shards '$N' > '$OUT'/worker-\$i.log 2>&1 &
+        --temp '$TEXT_TEMP' --max-steps '$MAX_STEPS' --shard \$i --num-shards '$N' > '$OUT'/worker-\$i.log 2>&1 &
       pids+=(\$!); i=\$((i+1))
     done
   done
