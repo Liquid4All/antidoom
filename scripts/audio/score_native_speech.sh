@@ -34,7 +34,9 @@ for case in sorted((source / "cases").iterdir()):
         decisions = [json.loads(value) for value in re.findall(r'^decision\[\d+\]: (".*")$', log, re.MULTILINE)]
         if text == "<pass>" or "<pass>" in decisions:
             reason = "intentional pass"
-        elif not match and len(decisions) == 4:
+        elif not match and len(decisions) == 4 and len(re.findall(
+            r'^decision\[\d+\]: ".*"\n\s+completed \(usable=true\)', log, re.MULTILINE
+        )) == 4:
             reason = "native probe exhausted its four decision rounds before speech"
         else:
             reason = "empty emitted spoken text" if match else "no speech pass; inspect native case result"
