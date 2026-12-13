@@ -199,3 +199,16 @@ min_outputs = 1
 max_outputs = 1
 gpus = 0
 time = "01:00:00"
+
+[dc3-antidoom-qualify-frontend]
+description = "Compare legacy/v3 frontend tensors and CPU/GPU RNG consumption on every frozen held-out USER waveform; do not claim bitwise full-rollout determinism."
+command = "bash scripts/audio/qualify_frontend.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}'"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["hf"]
+gpus = 1
+time = "01:00:00"
