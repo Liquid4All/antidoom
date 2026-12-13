@@ -1,6 +1,6 @@
 [dc3-antidoom-qualify]
 description = "Qualify selected DC3 HF model framing, audio context replay, LoRA gradients and nonmutating merged export using a real USER waveform; emits implementation evidence only."
-command = "bash scripts/audio/qualify.sh '{{input_model_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{language}}"
+command = "bash scripts/audio/qualify.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{language}}"
 supported_inputs = ["local"]
 supported_outputs = ["local"]
 min_inputs = 1
