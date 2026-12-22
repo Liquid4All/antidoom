@@ -322,3 +322,57 @@ min_outputs = 3
 max_outputs = 3
 gpus = 0
 time = "02:00:00"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Lumi (native liquid-omni-train model.pt; LFM2.5 backbone + LumiEncoder + MaskGIT depthformer). See docs/lumi_antidoom.md.
+
+[lumi-antidoom-qualify]
+description = "Qualify Lumi antidoom on a native Lumi checkpoint with real USER audio: exact native<->HF round trip, miner step-wise vs FTPO one-pass replay logits on multi-turn/tool contexts, and LoRA merged native export vs live adapter logits. Emits implementation evidence only."
+command = "bash scripts/lumi/qualify.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{rows}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["pt"]
+gpus = 1
+time = "01:00:00"
+
+[lumi-antidoom-qualify.args.rows]
+type = "int"
+default = 12
+description = "Conversations whose last spoken reply is replayed (multi-turn rows first)."
+
+[lumi-antidoom-rollout]
+description = "Replay a spoken-input condition manifest with a native Lumi checkpoint in its SFT frame (one assistant turn per spoken reply, 6:9 interleave, plain tool results, eight tool rounds), mining FTPO preferences from spoken-text loops and reporting loops separately from budgets/errors."
+command = "bash scripts/lumi/rollout.sh '{{checkpoint_path}}' '{{dataset_path}}' '{{output_dataset_path}}' {{temperature}} {{processes_per_gpu}} {{max_steps}} {{limit}}"
+supported_inputs = ["local"]
+supported_outputs = ["local"]
+min_inputs = 1
+max_inputs = 1
+min_outputs = 1
+max_outputs = 1
+input_model_formats = ["pt"]
+gpus = 8
+time = "24:00:00"
+
+[lumi-antidoom-rollout.args.temperature]
+type = "float"
+default = 0.1
+description = "Text sampling: 0.1 for mining, 0 for held-out loop measurement."
+
+[lumi-antidoom-rollout.args.processes_per_gpu]
+type = "int"
+default = 4
+description = "Independent single-conversation workers sharing each allocated GPU."
+
+[lumi-antidoom-rollout.args.max_steps]
+type = "int"
+default = 4096
+description = "Text-token/audio-frame steps per assistant turn."
+
+[lumi-antidoom-rollout.args.limit]
+type = "int"
+default = 0
+description = "Replay only the first N manifest rows (smoke runs); 0 replays all."

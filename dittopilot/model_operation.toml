@@ -42,3 +42,35 @@ output_formats = ["hf"]
 output_precision = "input"
 gpus = 0
 time = "01:00:00"
+
+[lumi-antidoom-ftpo]
+mode = "dpo"
+modality = "audio"
+description = "Lumi audio FTPO on a native checkpoint: LoRA on the LFM2.5 backbone only (encoder, depthformer, codebook embedding and text head frozen), contexts rebuilt in the Lumi SFT frame, periodic and final native model.pt saves (source + FP32 LoRA delta through the exact native<->HF conversion)."
+command = "bash scripts/lumi/train.sh '{{input_model_path}}' '{{input_dataset_path}}' '{{output_model_path}}' '{{step_checkpoints_dir}}' {{save_every}} {{num_epochs}} {{max_train_examples}}"
+min_input_models = 1
+max_input_models = 1
+input_formats = ["pt"]
+min_input_datasets = 1
+max_input_datasets = 1
+output_formats = ["pt"]
+output_precision = "fp32"
+gpus = 8
+nodes = 1
+tasks_per_node = 1
+time = "08:00:00"
+
+[lumi-antidoom-ftpo.args.save_every]
+type = "int"
+default = 10
+description = "Save intermediate native checkpoints every N optimizer steps and at the end."
+
+[lumi-antidoom-ftpo.args.num_epochs]
+type = "float"
+default = 1.0
+description = "Epoch budget, without chosen_win early stopping."
+
+[lumi-antidoom-ftpo.args.max_train_examples]
+type = "int"
+default = 12000
+description = "Cap before preference balancing; read the kept count from train_summary.json."
