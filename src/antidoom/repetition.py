@@ -16,34 +16,54 @@ class RepeatHit:
         return self.start + self.period
 
 
+def _minimal_period(segment: str) -> int:
+    n = len(segment)
+    border = [0] * n
+    k = 0
+    for i in range(1, n):
+        while k and segment[i] != segment[k]:
+            k = border[k - 1]
+        if segment[i] == segment[k]:
+            k += 1
+        border[i] = k
+    return n - border[-1]
+
+
+def _periodic_run(text: str, anchor: int, period: int) -> tuple[int, int]:
+    start = anchor
+    while start > 0 and text[start - 1] == text[start - 1 + period]:
+        start -= 1
+    end = anchor + period
+    while end < len(text) and text[end - period] == text[end]:
+        end += 1
+    return start, end
+
+
 def _verify_repetition_at(
     text: str,
     start_pos: int,
     period: int,
     min_repeats: int,
     min_total_repeated: int,
+    min_period: int = 1,
 ) -> tuple[bool, RepeatHit | None]:
     if period < 1 or start_pos < 0 or start_pos + period > len(text):
         return False, None
 
-    pattern = text[start_pos : start_pos + period]
-    reps = 0
-    pos = start_pos
-    while pos + period <= len(text) and text[pos : pos + period] == pattern:
-        reps += 1
-        pos += period
-    end_pos = pos
+    start, end = _periodic_run(text, start_pos, period)
+    unit = _minimal_period(text[start:end])
+    if unit < period:
+        if unit < min_period:
+            return False, None
+        start, end = _periodic_run(text, start, unit)
+        unit = _minimal_period(text[start:end])
 
-    pos = start_pos - period
-    while pos >= 0 and text[pos : pos + period] == pattern:
-        reps += 1
-        start_pos = pos
-        pos -= period
-
-    total = reps * period
+    reps = (end - start) // unit
+    total = reps * unit
     if reps >= min_repeats and total >= min_total_repeated:
+        pattern = text[start : start + unit]
         snippet = pattern if len(pattern) <= 100 else pattern[:100] + "..."
-        return True, RepeatHit(start_pos, end_pos, period, reps, snippet)
+        return True, RepeatHit(start, end, unit, reps, snippet)
     return False, None
 
 
@@ -64,7 +84,7 @@ def find_inner_repetition(
     for sample_pos in range(0, n - sample_len, sample_interval):
         fingerprint = text[sample_pos : sample_pos + sample_len]
 
-        other_pos = text.find(fingerprint, sample_pos + sample_len)
+        other_pos = text.find(fingerprint, sample_pos + 1)
         if other_pos != -1:
             candidate_period = other_pos - sample_pos
             if min_period <= candidate_period <= max_period:
@@ -74,6 +94,7 @@ def find_inner_repetition(
                     candidate_period,
                     min_repeats=min_repeats,
                     min_total_repeated=min_total_repeated,
+                    min_period=min_period,
                 )
                 if found:
                     return True, hit
@@ -88,6 +109,7 @@ def find_inner_repetition(
                     candidate_period,
                     min_repeats=min_repeats,
                     min_total_repeated=min_total_repeated,
+                    min_period=min_period,
                 )
                 if found:
                     return True, hit
