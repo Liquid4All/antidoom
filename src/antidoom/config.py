@@ -6,6 +6,8 @@ from typing import Any
 
 import yaml
 
+from antidoom.audio_protocol import AudioProtocol
+
 
 def _coerce_paths(obj: Any) -> None:
     for f in fields(obj):
@@ -134,6 +136,8 @@ class AppConfig:
     model_name: str | None = None
     generation: GenerationConfig = field(default_factory=GenerationConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    # Read by the audio miner only; training takes the protocol from its pairs.
+    audio_protocol: AudioProtocol = field(default_factory=AudioProtocol)
 
 
 def load_config(path: Path | None) -> AppConfig:
@@ -142,10 +146,10 @@ def load_config(path: Path | None) -> AppConfig:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a mapping")
-    unknown = set(data) - {"model_name", "generation", "train"}
+    unknown = set(data) - {"model_name", "generation", "train", "audio_protocol"}
     if unknown:
         raise ValueError(f"Unknown top-level config key(s): {sorted(unknown)}")
-    for name in ("generation", "train"):
+    for name in ("generation", "train", "audio_protocol"):
         section = data.get(name)
         if section is not None and not isinstance(section, dict):
             raise ValueError(f"config section {name!r} must be a mapping")
@@ -154,4 +158,5 @@ def load_config(path: Path | None) -> AppConfig:
         model_name=str(model_name) if model_name is not None else None,
         generation=GenerationConfig(**(data.get("generation") or {})),
         train=TrainConfig(**(data.get("train") or {})),
+        audio_protocol=AudioProtocol(**(data.get("audio_protocol") or {})),
     )
