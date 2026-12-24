@@ -3,8 +3,18 @@
 # repetition detector and the chosen-token rules; it rolls out with liquid-audio, not vLLM.
 # antidoom.audio_ftpo_train reads only `train`. Nothing here is domain- or language-specific: the
 # text/audio interleave comes from the checkpoint.
-# Mine at temperature 0.1: the deployed voice engine decodes near-greedily.
+# generation.temperature samples the text only. The deployed voice engine decodes text greedily; 0.1 is
+# exploration on purpose, so that one conversation can loop in one condition and not in another.
 model_name: null # checkpoint path or hf id can go here or be specified at commandline
+
+# How a conversation is run (src/antidoom/audio_protocol.py); saved with every pair. tool_format is the
+# checkpoint's trained one. The audio sampling is llama-liquid-audio-server's.
+audio_protocol:
+  version: 4
+  tool_format: plain
+  max_tool_rounds: 8
+  audio_temperature: 0.8
+  audio_top_k: 4
 
 generation:
   api_base_url: "http://127.0.0.1:8000/v1"
@@ -120,6 +130,8 @@ train:
   tau_mse_target: 0.5
   lambda_mse: 0.4
   clip_epsilon_logits: 2.0
+  # A diagnostic, not a choice of checkpoint: compare the snapshots (docs/audio_antidoom.md, step 5). The
+  # trainer's --no-early-stopping turns it off.
   early_stopping_chosen_win: 0.35
   # ROCm: avoid bitsandbytes (required by paged_adamw_32bit).
   optim: adamw_torch

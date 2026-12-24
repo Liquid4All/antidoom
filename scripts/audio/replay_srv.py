@@ -2,38 +2,42 @@
 pass sequence of denso-demo's ConversationEngine (src/core/conversation.cpp):
 
   decision pass  (text only, decision_turn, only messages the server has not seen)
-    -> tool call: answer [{"status": "ok"}] and decide again (max 4 rounds)
+    -> tool call: answer [{"status": "ok"}] and decide again. The conversation ends
+       right after a turn's last allowed result (AudioProtocol.max_tool_rounds)
     -> <|mixed_start|>: speech pass (text+audio, no messages, continues the resident context)
     -> anything else: plain text reply
 
 The server keeps the conversation in its KV cache, so each later turn sees the model's own
 replies. A conversation stops at its first looping reply.
 
-    replay_srv.py MANIFEST TEXT_JSONL OUT_JSONL PORTS(comma-separated) LOOPSCORE_DIR
+    replay_srv.py MANIFEST TEXT_JSONL OUT_JSONL PORTS(comma-separated)
 """
 import base64
 import json
 import os
 import re
-import wave
 import sys
 import threading
 import urllib.request
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-manifest, text_path, out_path, ports, loopscore_dir = sys.argv[1:6]
-sys.path.insert(0, loopscore_dir)
-from loopscore import is_loop  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / "src")]
+from loopscore import is_loop
+
+from antidoom.audio_protocol import TOOL_RESULT, AudioProtocol
 
 MAX_TOKENS = 4096
-MAX_TOOL_ROUNDS = 4
+# The server samples the audio itself, at the protocol's values.
+PROTOCOL = AudioProtocol(tool_format=os.environ.get("TOOL_FORMAT", "plain"))
 SAMPLES_PER_AUDIO_STEP = 1920
 BUDGET_HIT = 0.97
 SPEECH_CUT_S = 100
 SAVE_AUDIO = os.environ.get("SAVE_AUDIO_DIR")
 GUARD = os.environ.get("GUARD") == "1"
-TOOL_RE = re.compile(r"^\s*\[\s*[A-Za-z_][\w.]*\(.*\)\s*\]\s*$", re.S)
+TOOL_RE = re.compile(r"^\s*\[\s*[A-Za-z_][\w.]*\(.*\)\s*\]\s*$", re.DOTALL)
 
 
 class RepetitionGuard:
@@ -70,7 +74,7 @@ def stream(port, body):
                                  json.dumps({**body, "stream": True}).encode(), {"Content-Type": "application/json"})
     text, audio_samples, text_steps, pcm = "", 0, 0, bytearray()
     guard = RepetitionGuard() if GUARD and "audio" in body["modalities"] else None
-    caught = None
+    caught, finished, closed = None, False, False
     with urllib.request.urlopen(req, timeout=1800) as r:
         for raw in r:
             line = raw.decode().strip()
@@ -78,10 +82,12 @@ def stream(port, body):
                 continue
             data = line[5:].strip()
             if data == "[DONE]":
+                closed = True
                 break
             obj = json.loads(data)
             if "error" in obj:
                 raise RuntimeError(obj["error"].get("message"))
+            finished = finished or bool(obj["choices"][0].get("finish_reason"))
             d = obj["choices"][0].get("delta") or {}
             if caught:
                 # The server does not stop on a client disconnect and leaks the rest into the next
@@ -102,6 +108,8 @@ def stream(port, body):
                 audio_samples += len(chunk) // 2
                 if SAVE_AUDIO:
                     pcm += chunk
+    if not (finished and closed):
+        raise RuntimeError("the stream ended before its closing chunk")
     # The server always reports finish_reason "stop"; a pass that used its whole step budget
     # (one step per text token or audio frame) was cut off, not finished.
     # The speech pass is also cut near 109 s of audio regardless of max_tokens; non-looping replies stay under 50 s.
@@ -126,7 +134,7 @@ def save_wav(name, pcm):
 def run_conv(port, row, system):
     history = [{"role": "system", "content": system}]
     synced, needs_reset = 0, True
-    turns = []
+    turns, stopped = [], None
     inputs = [("event", e) for e in row.get("callee") or []] + [("wav", p) for p in row["wavs"]]
     for kind, value in inputs:
         if kind == "event":
@@ -135,7 +143,7 @@ def run_conv(port, row, system):
             b64 = base64.b64encode(Path(value).read_bytes()).decode()
             history.append({"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": b64, "format": "wav"}}]})
         passes, reply, loop = [], "", False
-        for _ in range(MAX_TOOL_ROUNDS + 1):
+        for _ in range(PROTOCOL.max_tool_rounds):
             msgs = history[0 if needs_reset else synced:]
             text, samples, finish, _, _ = stream(port, {"messages": msgs, "modalities": ["text"], "decision_turn": True,
                                                   "reset_context": needs_reset, "max_tokens": MAX_TOKENS})
@@ -150,7 +158,7 @@ def run_conv(port, row, system):
             if samples == 0 and ("<|tool_call_start|>" in text or TOOL_RE.match(text)):
                 if "<|tool_call_start|>" not in text:
                     history[-1]["content"] = f"<|tool_call_start|>{text.strip()}<|tool_call_end|>"
-                history.append({"role": "tool", "content": '[{"status": "ok"}]'})
+                history.append({"role": "tool", "content": PROTOCOL.tool_text(TOOL_RESULT)})
                 continue
             if text.strip() == "<|mixed_start|>" and samples == 0:
                 stext, ssamples, sfinish, spcm, caught = stream(port, {"messages": [], "modalities": ["text", "audio"],
@@ -174,14 +182,17 @@ def run_conv(port, row, system):
             else:
                 reply = text
             break
+        else:
+            stopped = "tool_rounds"
         loop = loop or bool(is_loop(reply))
         guarded = any(p.get("guard") for p in passes)
         turns.append({"reply": reply, "loop": loop, "guard": guarded, "passes": passes})
         # Without the guard a conversation ends at its first loop; with it, like the demo, it goes on.
-        if loop and not GUARD:
+        if stopped or (loop and not GUARD):
             break
     return {"conv_id": row["conv_id"], "group": row["group"], "source": row.get("source"), "condition": row["condition"],
-            "loop": any(t["loop"] for t in turns), "guard": any(t["guard"] for t in turns), "turns": turns}
+            "loop": any(t["loop"] for t in turns), "guard": any(t["guard"] for t in turns), "stopped": stopped,
+            "protocol": PROTOCOL.to_dict(), "turns": turns}
 
 
 def wait_ready(port, timeout=600):
@@ -198,6 +209,7 @@ def wait_ready(port, timeout=600):
 
 
 def main():
+    manifest, text_path, out_path, ports = sys.argv[1:5]
     rows = [json.loads(line) for line in open(manifest)]
     systems = {json.loads(line)["conv_id"]: json.loads(line)["system"] for line in open(text_path)}
     done = set()

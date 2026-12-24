@@ -1,0 +1,17 @@
+{
+  "protocol": { "version": 4, "tool_format": "plain", "max_tool_rounds": 8 },
+  "tool_result": "[{\"status\": \"ok\"}]",
+  "system": "You are Mia, a voice assistant.",
+  "turns": [
+    { "opens_on": "callee", "text": "Tell the user what happened.\n[{\"event\": \"timer\"}]", "calls": [], "speech": "Your timer is done." },
+    { "opens_on": "user", "text": "Turn on the light.", "samples_16k": 32000, "calls": ["set_light(on=True)"], "speech": "The light is on." },
+    { "opens_on": "user", "text": "Hm.", "samples_16k": 186, "calls": [], "speech": "Yes?" },
+    {
+      "opens_on": "user",
+      "text": "Keep checking.",
+      "samples_16k": 32000,
+      "calls": ["check(n=1)", "check(n=2)", "check(n=3)", "check(n=4)", "check(n=5)", "check(n=6)", "check(n=7)", "check(n=8)"],
+      "speech": null
+    }
+  ]
+}

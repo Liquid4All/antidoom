@@ -115,6 +115,8 @@ for r in rows:
         missing.append(cid)
     else:
         convs[cid] = wavs
+if missing:
+    raise SystemExit(f"{len(missing)} conversations lack audio for a user turn: {missing[:10]}")
 babble_pool = [w for cid in sorted(convs) for w in convs[cid][:1]]
 
 pick = int(sys.argv[6]) if len(sys.argv) > 6 else 0
@@ -143,9 +145,8 @@ for cid in sorted(convs):
         manifest.append({"conv_id": cid, "group": t.get("group", t.get("family")), "source": t.get("source"),
                          "condition": cond, "system": t["system"], "callee": t.get("callee", []), "wavs": paths})
 with open(out_dir / "manifest.jsonl", "w") as f:
-    for m in manifest:
-        f.write(json.dumps(m, ensure_ascii=False) + "\n")
+    f.writelines(json.dumps(m, ensure_ascii=False) + "\n" for m in manifest)
 with open(out_dir / "aug_traces.jsonl", "w") as f:
     for t in traces:
         f.write(json.dumps(t) + "\n")
-print("conversations", len(convs), "missing", len(missing), missing[:10], "manifest rows", len(manifest))
+print("conversations", len(convs), "manifest rows", len(manifest))

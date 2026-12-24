@@ -6,12 +6,17 @@ model's logits (adapter disabled) on every other vocabulary entry and a toleranc
 the target tokens. Row selection reuses ftpo_data (rejected normalisation, chosen regularisation).
 
 The context of each pair is rebuilt exactly as the miner generated it (user audio, decision /
-tool / speech passes, then the interleaved prefix up to the rejected token), and the loss reads
+tool / speech passes, then the interleaved prefix up to the rejected token), under the rollout protocol
+saved with the pairs, and the loss reads
 the text logits at its last position. LoRA adapts only the language backbone; the audio encoder,
 adapter and audio heads stay frozen, so prefill embeddings are computed without gradients.
 
     torchrun --nproc_per_node=N -m antidoom.audio_ftpo_train -c CONFIG --model DIR \
-        --pairs PAIRS.jsonl [PAIRS.jsonl ...] --output-dir OUT
+        --pairs COLLECTION_DIR --output-dir OUT [--save-every N] [--no-early-stopping] [--max-steps N]
+
+COLLECTION_DIR is antidoom.collect_audio_pairs' output. With --save-every, OUT/steps/step_<n> is a full
+merged checkpoint, there only once complete. chosen_win says how far training has moved, not which
+checkpoint is best: choose among the snapshots by their loop rate on a selection set and the domain eval.
 """
 
 from __future__ import annotations
@@ -36,25 +41,23 @@ from peft import LoraConfig, get_peft_model
 from safetensors.torch import save_file
 from torch import nn
 
+from antidoom.audio_protocol import (
+    AudioProtocol,
+    add_user_audio,
+    use_independent_audio_lengths,
+    weights_sha256,
+)
+from antidoom.collect_audio_pairs import load_collection
 from antidoom.config import TrainConfig, load_config
-from antidoom.ftpo_data import DEFAULT_STOP_WORDS, _regularise_chosen_examples, normalise_chosen_key, sample_rows
+from antidoom.ftpo_data import (
+    DEFAULT_STOP_WORDS,
+    _regularise_chosen_examples,
+    normalise_chosen_key,
+    sample_rows,
+)
 
 logger = logging.getLogger("audio_ftpo")
-TOOL_RESULT_TEXT = '<|tool_response_start|>[{"status": "ok"}]<|tool_response_end|>'
 LOG_EVERY = 5
-
-
-def load_pairs(paths: list[Path]) -> list[dict[str, Any]]:
-    """Last pair per key wins: the miner may rewrite a pair when it re-runs a conversation."""
-    by_key: dict[str, dict[str, Any]] = {}
-    for path in paths:
-        for line in path.open():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            by_key[row["key"]] = row
-    return list(by_key.values())
 
 
 def select_examples(rows: list[dict[str, Any]], cfg: TrainConfig) -> tuple[list[dict[str, Any]], Counter[str]]:
@@ -91,9 +94,10 @@ def select_examples(rows: list[dict[str, Any]], cfg: TrainConfig) -> tuple[list[
 
 
 class ContextBuilder:
-    def __init__(self, model, proc) -> None:
+    def __init__(self, model, proc, protocol: AudioProtocol) -> None:
         from liquid_audio import ChatState, LFMModality
 
+        self.protocol = protocol
         self.model, self.proc, self.ChatState, self.M = model, proc, ChatState, LFMModality
 
     def _append(self, chat, seg: list[Any]) -> None:
@@ -123,12 +127,12 @@ class ContextBuilder:
             else:
                 wav, sr = sf.read(turn["wav"], dtype="float32", always_2d=True)
                 chat.new_turn("user")
-                chat.add_audio(torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
+                add_user_audio(chat, torch.from_numpy(wav.mean(1)).unsqueeze(0), sr)
             chat.end_turn()
             for p in turn["passes"]:
                 if p["kind"] == "tool":
                     chat.new_turn("tool")
-                    chat.add_text(TOOL_RESULT_TEXT)
+                    chat.add_text(self.protocol.tool_text(p["text"]))
                     chat.end_turn()
                     continue
                 chat.new_turn("assistant")
@@ -204,25 +208,46 @@ def ftpo_group_loss(items: list[tuple[torch.Tensor, torch.Tensor, list[int], int
     return loss, stats
 
 
+def merged_state(model) -> dict[str, torch.Tensor]:
+    """The model's weights with its LoRA merged, under the source checkpoint's names and dtypes. The adapter stays
+    live, and each delta is added in fp32 to the untouched base weight, so repeated calls round only once."""
+    deltas = {f"{name}.base_layer.weight": sum(module.get_delta_weight(a).float() for a in module.active_adapters)
+              for name, module in model.named_modules() if hasattr(module, "get_delta_weight")}
+    state = {}
+    for name, tensor in model.state_dict().items():
+        if ".lora_" in name:
+            continue
+        value = tensor.detach()
+        if name in deltas:
+            value = (value.float() + deltas[name]).to(value.dtype)
+        # The source checkpoint stores tied weights (depth_embeddings.*.to_logits) under every name, and the GGUF
+        # converter reads them by name, so each name gets its own copy.
+        state[name.replace("lfm.base_model.model.", "lfm.", 1).replace(".base_layer.", ".")] = (
+            value.cpu().clone().contiguous())
+    return state
+
+
+@torch.no_grad()
 def save_merged(model, src: Path, out: Path) -> None:
-    out.mkdir(parents=True, exist_ok=True)
+    """Write the merged checkpoint to `out`, which appears only once every file is in it."""
+    if out.exists():
+        raise ValueError(f"{out} already exists")
+    final, out = out, out.with_name(out.name + ".tmp")
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
     for p in src.iterdir():
-        if p.name == "model.safetensors":
+        if p.name.endswith((".safetensors", ".safetensors.index.json")):
             continue
         dst = out / p.name
         if p.is_dir():
             shutil.copytree(p, dst, dirs_exist_ok=True)
         else:
             shutil.copy2(p, dst)
-    # The source checkpoint stores tied weights (depth_embeddings.*.to_logits) under every name, and
-    # the GGUF converter reads them by name, so shared tensors are written out as copies.
-    seen: set[int] = set()
-    state = {}
-    for name, t in model.state_dict().items():
-        t = t.detach()
-        state[name] = t.clone().contiguous() if t.data_ptr() in seen else t.contiguous()
-        seen.add(t.data_ptr())
-    save_file(state, str(out / "model.safetensors"), metadata={"format": "pt"})
+    save_file(merged_state(model), str(out / "model.safetensors"), metadata={"format": "pt"})
+    # safetensors writes the file for its owner only, here the container's root.
+    (out / "model.safetensors").chmod(0o644)
+    out.rename(final)
 
 
 def main() -> None:
@@ -230,10 +255,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("-c", "--config", type=Path, required=True)
     ap.add_argument("--model", type=Path, required=True)
-    ap.add_argument("--pairs", type=Path, nargs="+", required=True)
+    ap.add_argument("--pairs", type=Path, required=True, help="a directory antidoom.collect_audio_pairs wrote")
     ap.add_argument("--output-dir", type=Path, required=True)
     ap.add_argument("--max-train-examples", type=int)
     ap.add_argument("--num-epochs", type=float)
+    ap.add_argument("--max-steps", type=int, help="stop after this many optimizer steps of the schedule")
+    ap.add_argument("--save-every", type=int, default=0, help="save a merged snapshot every N steps; 0 saves none")
+    ap.add_argument("--no-early-stopping", action="store_true", help="ignore train.early_stopping_chosen_win")
     args = ap.parse_args()
 
     cfg = load_config(args.config).train
@@ -241,6 +269,13 @@ def main() -> None:
         cfg.max_train_examples = args.max_train_examples
     if args.num_epochs is not None:
         cfg.num_epochs = args.num_epochs
+    if args.no_early_stopping:
+        cfg.early_stopping_chosen_win = None
+    if args.output_dir.exists() and any((args.output_dir / d).exists() for d in ("steps", "merged")):
+        raise ValueError(f"{args.output_dir} holds an earlier run's checkpoints; use a new output directory")
+    pairs, identity, protocol = load_collection(args.pairs)
+    if weights_sha256(args.model) != identity["model_weights_sha256"]:
+        raise ValueError(f"{args.pairs} was mined from other weights than {args.model}")
     if cfg.optim not in ("adamw_torch", "adamw_torch_fused"):
         raise ValueError(f"optim={cfg.optim!r} is not supported here; use adamw_torch")
     if cfg.load_in_4bit:
@@ -268,6 +303,7 @@ def main() -> None:
 
     dtype = torch.bfloat16 if cfg.bf16 else torch.float32
     model = LFM2AudioModel.from_pretrained(args.model, device=dev, dtype=dtype)
+    use_independent_audio_lengths(model)
     proc = LFM2AudioProcessor.from_pretrained(args.model, device=dev).eval()
     model.requires_grad_(False)
     model.eval()
@@ -280,10 +316,10 @@ def main() -> None:
     if is_main:
         model.lfm.print_trainable_parameters()
         logger.info("lora param dtypes %s, world %d", sorted({str(p.dtype) for p in params}), world)
-    builder = ContextBuilder(model, proc)
+    builder = ContextBuilder(model, proc, protocol)
     proj = model.lfm.embed_tokens.weight.detach().float()
 
-    examples, counts = select_examples(load_pairs(args.pairs), cfg)
+    examples, counts = select_examples(pairs, cfg)
     logger.info("examples %s", dict(counts))
     if not examples:
         raise ValueError(f"no FTPO examples survived selection: {dict(counts)}")
@@ -330,7 +366,8 @@ def main() -> None:
         loss.backward()
         return stats
 
-    for step in range(1, n_steps + 1):
+    last_step = min(n_steps, args.max_steps or n_steps)
+    for step in range(1, last_step + 1):
         mine = range((step - 1) * per_step + rank, min(step * per_step, len(batches)), world)
         groups = 0
         stats_acc = torch.zeros(2 * len(METRICS), device=dev)
@@ -373,7 +410,10 @@ def main() -> None:
         sched.step()
         opt.zero_grad(set_to_none=True)
 
-        if step % LOG_EVERY and step != n_steps:
+        if is_main and args.save_every and step % args.save_every == 0:
+            save_merged(model, args.model, args.output_dir / "steps" / f"step_{step}")
+
+        if step % LOG_EVERY and step != last_step:
             continue
         if world > 1:
             dist.all_reduce(window)
@@ -395,12 +435,12 @@ def main() -> None:
     if is_main:
         model.lfm.save_pretrained(args.output_dir / "adapter")
         if cfg.merge_lora:
-            model.lfm = model.lfm.merge_and_unload()
             save_merged(model, args.model, args.output_dir / "merged")
         (args.output_dir / "train_summary.json").write_text(json.dumps(
             {"examples": dict(counts), "steps_attempted": step, "updates": updates, "empty_steps": empty_steps,
-             "planned_steps": n_steps, "early_stopped": stopped,
-             "world_size": world, "base_model": str(args.model), "pairs": [str(p) for p in args.pairs]}, indent=2))
+             "planned_steps": n_steps, "early_stopped": stopped, "save_every": args.save_every,
+             "world_size": world, "base_model": str(args.model), "pairs": str(args.pairs),
+             "mined": identity}, indent=2))
     if world > 1:
         dist.barrier()
         dist.destroy_process_group()

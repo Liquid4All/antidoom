@@ -1,12 +1,13 @@
 """Mine FTPO pairs from an LFM2.5-Audio model answering spoken user turns.
 
 Each conversation is rolled out the way the deployed voice engine runs it (llama-liquid-audio-server
-driven by denso-demo): per user turn, a text-only decision pass that opens with a tool call,
-<|mixed_start|> or <pass>; tool calls are answered [{"status": "ok"}] up to four rounds; after
-<|mixed_start|> a speech pass in a new assistant turn interleaves 6 text tokens with 9 audio frames.
-The model's own replies, audio included, stay in the context for later turns. A row's callee events
-(system messages the platform sends unprompted) come after the system prompt, each answered with the same
-passes before the first user turn.
+driven by denso-demo), under the config's rollout protocol (antidoom.audio_protocol): per user turn, a
+text-only decision pass that opens with a tool call, <|mixed_start|> or <pass>; each tool call is
+answered [{"status": "ok"}], and the conversation ends right after a turn's last allowed result; after
+<|mixed_start|> a speech pass in a new assistant turn interleaves text tokens with audio frames, in the
+checkpoint's own ratio. The model's own replies, audio included, stay in the context for later turns. A
+row's callee events (system messages the platform sends unprompted) come after the system prompt, each
+answered with the same passes before the first user turn.
 
 The text stream of each speech pass is checked for inner repetition with the same detector and
 rejected-token rule as the text pipeline. A loop yields one pair: the interleaved context up to the
@@ -14,7 +15,11 @@ loop-starting text token, that token as rejected, and alternatives from its top 
 A conversation stops at its first loop.
 
     python -m antidoom.audio_mine -c CONFIG --model DIR --input-jsonl IN --output-dir OUT \
-        [--shard I --num-shards N]
+        [--split heldout] [--shard I --num-shards N]
+
+identity-<shard>.json holds what the shard ran with (weights, config, protocol, input, shard); a re-run
+with any other is refused, and antidoom.collect_audio_pairs checks every pair against it. The process
+exits 1 when a conversation failed; run it again to retry those.
 
 Input rows: {"conv_id", "system", "callee": [event text], "wavs": [path per user turn], ...metadata}.
 """
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,14 +38,20 @@ import soundfile as sf
 import torch
 from torch import nn
 
+from antidoom.audio_protocol import (
+    TOOL_RESULT,
+    AudioProtocol,
+    add_user_audio,
+    bind_run,
+    file_sha256,
+    weights_sha256,
+)
 from antidoom.config import GenerationConfig, load_config
 from antidoom.generate import select_rejected_token_index_token_aware
 from antidoom.repetition import find_inner_repetition
 from antidoom.sampling import select_chosen_tokens
 from antidoom.tokens import TokenState, decode_token
 
-TOOL_RESULT = '[{"status": "ok"}]'
-MAX_TOOL_ROUNDS = 4
 AUDIO_EOS = 2048
 CHECK_EVERY = 32
 
@@ -58,10 +70,11 @@ class Segment:
 
 
 class Rollout:
-    def __init__(self, model, proc, gen: GenerationConfig, max_steps: int) -> None:
+    def __init__(self, model, proc, gen: GenerationConfig, max_steps: int, protocol: AudioProtocol) -> None:
         from liquid_audio import ChatState, LFMModality
 
         self.model, self.proc, self.gen, self.max_steps = model, proc, gen, max_steps
+        self.protocol = protocol
         self.ChatState, self.M = ChatState, LFMModality
         tok = proc.text
         self.tok = tok
@@ -70,7 +83,7 @@ class Rollout:
         self.pass_first = tok.encode("<pass>", add_special_tokens=False)[0]
         self.n_logprobs = gen.top_logprobs if gen.top_logprobs and gen.top_logprobs > 0 else 20
 
-    def _load(self, path: str) -> torch.Tensor:
+    def _load(self, path: str) -> tuple[torch.Tensor, int]:
         wav, sr = sf.read(path, dtype="float32", always_2d=True)
         return torch.from_numpy(wav.mean(1)).unsqueeze(0), sr
 
@@ -129,6 +142,23 @@ class Rollout:
     def _embed_text(self, tid: int):
         return self.model.lfm.embed_tokens(torch.tensor([[tid]], device=self.model.lfm.device))
 
+    def _audio_frame(self, hidden) -> torch.Tensor:
+        """One frame at the protocol's sampling. As in the native decoder, only codebook 0 can end the audio."""
+        model = self.model
+        depth = model.depth_linear(hidden).reshape(model.codebooks, model.depthformer_dim)
+        token, cache, frame = torch.zeros_like(depth[0]), None, []
+        for i in range(model.codebooks):
+            out, cache = model.depthformer.forward_cached((depth[i] + token)[None, None, :], cache)
+            logits = model.depth_embeddings[i].get_logits(out.squeeze()).float()
+            if i:
+                logits[AUDIO_EOS] = -float("inf")
+            logits = logits / self.protocol.audio_temperature
+            floor = torch.topk(logits, self.protocol.audio_top_k).values[-1]
+            code = torch.multinomial(logits.masked_fill(logits < floor, -float("inf")).softmax(0), 1)
+            frame.append(code)
+            token = model.depth_embeddings[i](code).squeeze()
+        return torch.cat(frame)
+
     def decision(self, chat) -> tuple[str, Segment]:
         """Text-only pass, mirroring runner.cpp's decision-turn rules.
 
@@ -164,6 +194,7 @@ class Rollout:
         seg = Segment()
         logprobs: dict[int, list[tuple[str, float]]] = {}
         text_mode, left, text_done = True, self.model.conf.interleaved_n_text, False
+        audio_done = False
         n_text, hit = 0, None
         for _ in range(self.max_steps):
             left -= 1
@@ -183,16 +214,17 @@ class Rollout:
                         break
                 if tid == self.ids["<|text_end|>"]:
                     text_done = True
-                if not left or text_done:
+                if not audio_done and (not left or text_done):
                     text_mode, left = False, self.model.conf.interleaved_n_audio
                 emb = self._embed_text(tid)
             else:
-                frame = self.model._sample_audio_frame(hidden, temperature=None, top_k=None)
+                frame = self._audio_frame(hidden)
                 if not left and not text_done:
                     text_mode, left = True, self.model.conf.interleaved_n_text
                 if frame[0] == AUDIO_EOS:
                     frame[:] = AUDIO_EOS
-                    text_mode = True
+                    # The audio is over: whatever the model still writes is text.
+                    text_mode, audio_done = True, True
                 seg.items.append(("A", frame.tolist()))
                 emb = self.model.audio_embedding(frame + self.model.codebook_offsets).sum(0)[None, None, :]
             hidden, cache = self._step(emb, cache)
@@ -263,15 +295,13 @@ class Rollout:
                 chat.add_text(value)
             else:
                 wav, sr = self._load(value)
-                if wav.shape[1] < sr // 10:
-                    raise ValueError(f"user audio shorter than 0.1 s: {value}")
                 chat.new_turn("user")
-                chat.add_audio(wav, sr)
+                add_user_audio(chat, wav, sr)
             chat.end_turn()
             # passes replay the context in order: decision / tool / speech, each with its segment.
             passes: list[dict[str, Any]] = []
             turns.append({kind: value, "passes": passes})
-            for rnd in range(MAX_TOOL_ROUNDS + 1):
+            for _ in range(self.protocol.max_tool_rounds):
                 chat.new_turn("assistant")
                 kind, seg = self.decision(chat)
                 self._append(chat, seg)
@@ -280,11 +310,9 @@ class Rollout:
                                "text": self.tok.decode(seg.text_ids())})
                 if kind == "budget":
                     return {"turns": _strip(turns), "loop": False, "stopped": "decision_budget"}, None
-                if kind == "tool" and rnd == MAX_TOOL_ROUNDS:
-                    break
                 if kind == "tool":
                     chat.new_turn("tool")
-                    chat.add_text(f"<|tool_response_start|>{TOOL_RESULT}<|tool_response_end|>")
+                    chat.add_text(self.protocol.tool_text(TOOL_RESULT))
                     chat.end_turn()
                     passes.append({"kind": "tool", "text": TOOL_RESULT})
                     continue
@@ -308,6 +336,8 @@ class Rollout:
                 chat.end_turn()
                 passes.append({**summary, "seg": seg.to_json()})
                 break
+            else:
+                return {"turns": _strip(turns), "loop": False, "stopped": "tool_rounds"}, None
         return {"turns": _strip(turns), "loop": False}, None
 
 
@@ -315,12 +345,58 @@ def _strip(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"passes": [{k: v for k, v in p.items() if k != "seg"} for p in t["passes"]]} for t in turns]
 
 
+def conversation_key(row: dict[str, Any], temperature: float) -> str:
+    return f"{row['conv_id']}|{row.get('condition', '')}|t{temperature}"
+
+
+def committed(gen_path: Path, pair_path: Path) -> set[str]:
+    """The keys an earlier run of this shard finished, after dropping what it left unfinished: a line cut off by a
+    crash, and the pairs of conversations with no finished generation, which run again and may give no pair."""
+    generations = {r["key"]: r for r in _read_jsonl(gen_path)}
+    done = {k: r for k, r in generations.items() if r.get("status") != "failed"}
+    pairs = {r["key"]: r for r in _read_jsonl(pair_path) if done.get(r["key"], {}).get("pair")}
+    _rewrite(gen_path, list(done.values()))
+    _rewrite(pair_path, list(pairs.values()))
+    return set(done)
+
+
+def mine(roll: Any, rows: list[dict[str, Any]], out: Path, shard: int, run_meta: dict[str, Any]) -> int:
+    """Run the rows this shard has not finished; the number that failed."""
+    gen_path = out / f"generations-{shard:03d}.jsonl"
+    pair_path = out / f"ftpo_pairs-{shard:03d}.jsonl"
+    # The pair is written before the generation row that confirms it.
+    done = committed(gen_path, pair_path)
+    meta_keys = ("conv_id", "condition", "group", "source", "system", "wavs")
+    failed = 0
+    with gen_path.open("a") as gf, pair_path.open("a") as pf:
+        for row in rows:
+            key = conversation_key(row, run_meta["temperature"])
+            if key in done:
+                continue
+            t0 = time.perf_counter()
+            try:
+                res, pair = roll.run(row)
+            except Exception as exc:  # noqa: BLE001
+                res, pair = {"status": "failed", "error": repr(exc)[:500]}, None
+                failed += 1
+            meta = {k: row[k] for k in meta_keys if k in row}
+            if pair:
+                pf.write(json.dumps({"key": key, **meta, **run_meta, **pair}, ensure_ascii=False) + "\n")
+                pf.flush()
+            gf.write(json.dumps({"key": key, **meta, **run_meta, **res, "pair": pair is not None,
+                                 "duration_sec": round(time.perf_counter() - t0, 2)}, ensure_ascii=False) + "\n")
+            gf.flush()
+    return failed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("-c", "--config", type=Path, required=True)
-    ap.add_argument("--model", required=True)
+    ap.add_argument("--model", type=Path, required=True)
     ap.add_argument("--input-jsonl", type=Path, required=True)
     ap.add_argument("--output-dir", type=Path, required=True)
+    ap.add_argument("--split", choices=("train", "heldout"), default="train",
+                    help="heldout marks rollouts whose pairs must never be trained on")
     ap.add_argument("--temp", type=float)
     ap.add_argument("--max-steps", type=int, default=4096)
     ap.add_argument("--shard", type=int, default=0)
@@ -329,40 +405,30 @@ def main() -> None:
 
     from liquid_audio import LFM2AudioModel, LFM2AudioProcessor
 
-    gen = load_config(args.config).generation
+    config = load_config(args.config)
+    gen, protocol = config.generation, config.audio_protocol
     if args.temp is not None:
         gen.temperature = args.temp
-    torch.manual_seed(3407 + args.shard)
-    model = LFM2AudioModel.from_pretrained(Path(args.model), device="cuda").eval()
-    proc = LFM2AudioProcessor.from_pretrained(Path(args.model), device="cuda").eval()
-    roll = Rollout(model, proc, gen, args.max_steps)
-
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    gen_path = args.output_dir / f"generations-{args.shard:03d}.jsonl"
-    pair_path = args.output_dir / f"ftpo_pairs-{args.shard:03d}.jsonl"
-    # A key is done once its generation row is committed; the pair is written first, so a crash
-    # between the two re-runs the conversation and the reader keeps the last pair per key.
-    done = {r["key"] for r in _read_jsonl(gen_path) if r.get("status") != "failed"}
     rows = [json.loads(line) for i, line in enumerate(args.input_jsonl.open()) if i % args.num_shards == args.shard]
-    meta_keys = ("conv_id", "condition", "group", "source", "system", "wavs")
-    run_meta = {"model": str(args.model), "temperature": gen.temperature}
-    with gen_path.open("a") as gf, pair_path.open("a") as pf:
-        for row in rows:
-            key = f"{row['conv_id']}|{row.get('condition', '')}|t{gen.temperature}"
-            if key in done:
-                continue
-            t0 = time.perf_counter()
-            try:
-                res, pair = roll.run(row)
-            except Exception as exc:  # noqa: BLE001
-                res, pair = {"status": "failed", "error": repr(exc)[:500]}, None
-            meta = {k: row[k] for k in meta_keys if k in row}
-            if pair:
-                pf.write(json.dumps({"key": key, **meta, **run_meta, **pair}, ensure_ascii=False) + "\n")
-                pf.flush()
-            gf.write(json.dumps({"key": key, **meta, **run_meta, **res, "pair": pair is not None,
-                                 "duration_sec": round(time.perf_counter() - t0, 2)}, ensure_ascii=False) + "\n")
-            gf.flush()
+    keys = {conversation_key(row, gen.temperature) for row in rows}
+    if len(keys) != len(rows):
+        raise ValueError(f"{args.input_jsonl} repeats a conversation and condition")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    identity = {
+        "split": args.split, "model": str(args.model), "model_weights_sha256": weights_sha256(args.model),
+        "config_sha256": file_sha256(args.config), "protocol": protocol.to_dict(), "temperature": gen.temperature,
+        "max_steps": args.max_steps, "input_sha256": file_sha256(args.input_jsonl), "shard": args.shard,
+        "num_shards": args.num_shards, "conversations": len(rows),
+    }
+    fingerprint = bind_run(args.output_dir / f"identity-{args.shard:03d}.json", identity)
+    run_meta = {**{k: identity[k] for k in ("split", "model", "protocol", "temperature")}, "fingerprint": fingerprint}
+
+    torch.manual_seed(3407 + args.shard)
+    model = LFM2AudioModel.from_pretrained(args.model, device="cuda").eval()
+    proc = LFM2AudioProcessor.from_pretrained(args.model, device="cuda").eval()
+    failed = mine(Rollout(model, proc, gen, args.max_steps, protocol), rows, args.output_dir, args.shard, run_meta)
+    if failed:
+        sys.exit(f"{failed} of {len(rows)} conversations failed; run this shard again to retry them")
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -375,6 +441,12 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
     return out
+
+
+def _rewrite(path: Path, rows: list[dict[str, Any]]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    tmp.replace(path)
 
 
 if __name__ == "__main__":
