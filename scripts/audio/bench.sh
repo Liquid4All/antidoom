@@ -12,12 +12,13 @@
 # results as a checkpoint trained on the tool response markers reads them. Every held-out pool row must be
 # voiced as written, or no bench is built.
 set -uo pipefail
+GGUF_REPO=${REPO:-}  # common.sh sets REPO to this checkout
 source "$(dirname "$0")/common.sh"
 LC=${LLAMA_CPP:?} BENCH=${BENCH:?} MODEL=${MODEL:?} TAG=${TAG:?}
 MAIN=${MAIN:-LFM2.5-Audio-1.5B-F16.gguf}
 BIN=$LC/build-rocm/bin/llama-liquid-audio-server
-if [ -n "${REPO:-}" ] && [ ! -f "$MODEL/$MAIN" ]; then
-  uv run --no-project -q --with huggingface_hub python -I -c "import sys;from huggingface_hub import snapshot_download as s;s(sys.argv[1],local_dir=sys.argv[2],allow_patterns=['*.gguf','*.json','*.txt','README.md'])" "$REPO" "$MODEL" || exit 1
+if [ -n "$GGUF_REPO" ] && [ ! -f "$MODEL/$MAIN" ]; then
+  uv run --no-project -q --with huggingface_hub python -I -c "import sys;from huggingface_hub import snapshot_download as s;s(sys.argv[1],local_dir=sys.argv[2],allow_patterns=['*.gguf','*.json','*.txt','README.md'])" "$GGUF_REPO" "$MODEL" || exit 1
 fi
 if [ ! -f "$BENCH/bench_text.jsonl" ]; then
   uv run --no-project -q --with pyarrow --with soundfile python -I "$SC/build_bench.py" "${VOICED:?no bench; set VOICED}" "${POOL:?no bench; set POOL}" "$BENCH" || exit 1
